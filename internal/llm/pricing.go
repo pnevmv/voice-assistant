@@ -1,5 +1,7 @@
 package llm
 
+import "math"
+
 // Price is USD per 1M tokens, taken from the gateway config. CachedIn is the
 // price of cached prompt tokens; zero means "same as In".
 type Price struct {
@@ -21,7 +23,8 @@ func (p Price) Cost(u Usage) float64 {
 		cachedPrice = p.In
 	}
 	const perMillion = 1e6
-	return (float64(u.PromptTokens-cached)*p.In +
+	usd := (float64(u.PromptTokens-cached)*p.In +
 		float64(cached)*cachedPrice +
 		float64(u.CompletionTokens)*p.Out) / perMillion
+	return math.Round(usd*1e10) / 1e10 // drop float noise; 1e-10 USD is far below any real cost
 }

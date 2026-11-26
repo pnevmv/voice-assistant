@@ -30,6 +30,7 @@ import (
 
 	"unipd-voice-assistant/internal/llm"
 	"unipd-voice-assistant/internal/llm/openai"
+	"unipd-voice-assistant/internal/llm/router"
 )
 
 func main() {
@@ -46,6 +47,7 @@ func run() error {
 	maxTokens := flag.Int("max-tokens", 400, "completion token limit (reasoning models spend part of it on hidden reasoning)")
 	legacy := flag.Bool("legacy-max-tokens", false, "send max_tokens instead of max_completion_tokens")
 	keepTemp := flag.Bool("temperature", false, "send temperature 0 (GPT-5 family rejects it)")
+	breakPrimary := flag.Bool("break-primary", false, "route through the router with a deliberately invalid-key primary, to demonstrate fallback")
 	flag.Parse()
 
 	if err := loadEnv(*envFile); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -80,6 +82,10 @@ func run() error {
 		}
 		defer func() { _ = fl.Close() }()
 		ledger = fl
+	}
+
+	if *breakPrimary {
+		return runRouted(cfg, model, price, ledger, *prompt, *maxTokens, timeout)
 	}
 
 	p := openai.New(cfg)
@@ -149,6 +155,31 @@ func run() error {
 			rec.Usage.ReasoningTokens, rec.Usage.CompletionTokens)
 	}
 	return callErr
+}
+
+// runRouted sends one request through the router whose primary uses an invalid
+// key (HTTP 401) and whose fallback is the real endpoint.
+func runRouted(cfg openai.Config, model string, price llm.Price, ledger llm.Ledger, prompt string, maxTokens int, timeout time.Duration) error {
+	bad := cfg
+	bad.Name, bad.APIKey = cfg.Name+"-broken", "invalid-key-for-fallback-demo"
+	r := router.New(router.Config{
+		Aliases: map[string][]router.Target{"smart": {
+			{Provider: openai.New(bad), Model: model, Price: price},
+			{Provider: openai.New(cfg), Model: model, Price: price},
+		}},
+		Ledger: ledger,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	res, err := r.Chat(ctx, llm.ChatRequest{Model: "smart", MaxTokens: maxTokens,
+		Messages: []llm.Message{{Role: llm.RoleUser, Content: prompt}},
+		Metadata: map[string]string{"caller": "llmprobe", "purpose": "fallback-demo"}})
+	if err != nil {
+		return err
+	}
+	out, _ := json.MarshalIndent(map[string]any{"answer": res.Content, "usage": res.Usage, "gateway": res.Info}, "", "  ")
+	fmt.Println(string(out))
+	return nil
 }
 
 func envFloat(k string) float64 {
