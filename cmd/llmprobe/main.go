@@ -1,0 +1,188 @@
+// Command llmprobe makes one real call to the configured OpenAI-compatible or
+// Azure endpoint and prints the full usage and metadata, so you can see what a
+// call really costs before the gateway exists. It also appends the call to the
+// usage log (LLM_USAGE_LOG), which is the format the gateway will write.
+//
+//	go run ./cmd/llmprobe -prompt "Say hi in Italian" [-stream] [-max-tokens 400]
+//
+// Environment (read from -env, default .env, without overriding real env vars):
+//
+//	AZURE_OPENAI_API_KEY / AZURE_OPENAI_BASE_URL   Azure endpoint (api-key header)
+//	OPENAI_API_KEY / OPENAI_BASE_URL               used when no Azure key is set
+//	LLM_MODEL            model or deployment name
+//	LLM_TIMEOUT          e.g. 60s (default 120s)
+//	LLM_USAGE_LOG        JSONL file the call is appended to
+//	LLM_PRICE_IN, LLM_PRICE_OUT, LLM_PRICE_CACHED_IN   USD per 1M tokens
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"unipd-voice-assistant/internal/llm"
+	"unipd-voice-assistant/internal/llm/openai"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	envFile := flag.String("env", ".env", "env file to load (does not override the environment)")
+	prompt := flag.String("prompt", "Rispondi in una frase: cos'è l'ISEE?", "user prompt")
+	stream := flag.Bool("stream", false, "use streaming")
+	maxTokens := flag.Int("max-tokens", 400, "completion token limit (reasoning models spend part of it on hidden reasoning)")
+	legacy := flag.Bool("legacy-max-tokens", false, "send max_tokens instead of max_completion_tokens")
+	keepTemp := flag.Bool("temperature", false, "send temperature 0 (GPT-5 family rejects it)")
+	flag.Parse()
+
+	if err := loadEnv(*envFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	cfg := openai.Config{Name: "azure", AzureKeyHeader: true, OmitTemperature: !*keepTemp, LegacyMaxTokens: *legacy}
+	cfg.APIKey, cfg.BaseURL = os.Getenv("AZURE_OPENAI_API_KEY"), os.Getenv("AZURE_OPENAI_BASE_URL")
+	if cfg.APIKey == "" {
+		cfg = openai.Config{Name: "openai", APIKey: os.Getenv("OPENAI_API_KEY"), BaseURL: os.Getenv("OPENAI_BASE_URL"),
+			OmitTemperature: !*keepTemp, LegacyMaxTokens: *legacy}
+	}
+	model := os.Getenv("LLM_MODEL")
+	if cfg.APIKey == "" || cfg.BaseURL == "" || model == "" {
+		return errors.New("need AZURE_OPENAI_API_KEY + AZURE_OPENAI_BASE_URL (or OPENAI_*) and LLM_MODEL")
+	}
+	timeout := 120 * time.Second
+	if v := os.Getenv("LLM_TIMEOUT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("LLM_TIMEOUT: %w", err)
+		}
+		timeout = d
+	}
+	cfg.HTTPClient = &http.Client{Timeout: timeout}
+	price := llm.Price{In: envFloat("LLM_PRICE_IN"), Out: envFloat("LLM_PRICE_OUT"), CachedIn: envFloat("LLM_PRICE_CACHED_IN")}
+
+	var ledger llm.Ledger
+	if path := os.Getenv("LLM_USAGE_LOG"); path != "" {
+		fl, err := llm.NewFileLedger(path)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = fl.Close() }()
+		ledger = fl
+	}
+
+	p := openai.New(cfg)
+	req := llm.ChatRequest{Model: model, MaxTokens: *maxTokens,
+		Messages: []llm.Message{{Role: llm.RoleUser, Content: *prompt}}}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	rec := llm.UsageRecord{TS: time.Now().UTC(), RequestID: strconv.FormatInt(time.Now().UnixNano(), 36),
+		Caller: "llmprobe", Purpose: "probe", ModelAlias: model, Provider: p.Name(), Model: model, Stream: *stream, Attempts: 1}
+
+	var text string
+	var callErr error
+	if *stream {
+		var sb strings.Builder
+		for d, err := range p.ChatStream(ctx, req) {
+			if err != nil {
+				callErr = err
+				break
+			}
+			sb.WriteString(d.Text)
+			if d.Usage != nil {
+				rec.Usage = *d.Usage
+			}
+			if d.Meta != nil {
+				rec.Meta = *d.Meta
+			}
+			rec.FinishReason = d.FinishReason
+		}
+		text = sb.String()
+	} else {
+		resp, err := p.Chat(ctx, req)
+		callErr = err
+		if resp != nil {
+			text, rec.Usage, rec.Meta, rec.FinishReason = resp.Content, resp.Usage, resp.Meta, resp.FinishReason
+			rec.Model = resp.Model
+		}
+	}
+	if callErr != nil {
+		rec.Status, rec.ErrorClass = "error", "provider_error"
+		var le *llm.Error
+		if errors.As(callErr, &le) {
+			rec.Meta = le.Meta
+		}
+	} else {
+		rec.Status = "ok"
+	}
+	rec.Usage.CostUSD = price.Cost(rec.Usage)
+	if ledger != nil {
+		if err := ledger.Record(rec); err != nil {
+			fmt.Fprintln(os.Stderr, "warning: usage log write failed:", err)
+		}
+	}
+
+	if callErr != nil {
+		fmt.Fprintln(os.Stderr, "call failed:", callErr)
+	} else {
+		fmt.Printf("--- answer ---\n%s\n\n", text)
+	}
+	out, _ := json.MarshalIndent(rec, "", "  ")
+	fmt.Printf("--- usage record ---\n%s\n", out)
+	if price == (llm.Price{}) {
+		fmt.Fprintln(os.Stderr, "\nnote: cost_usd is 0 because LLM_PRICE_IN / LLM_PRICE_OUT (USD per 1M tokens) are not set")
+	}
+	if rec.Usage.ReasoningTokens > 0 {
+		fmt.Fprintf(os.Stderr, "note: %d of %d completion tokens were hidden reasoning (billed as output)\n",
+			rec.Usage.ReasoningTokens, rec.Usage.CompletionTokens)
+	}
+	return callErr
+}
+
+func envFloat(k string) float64 {
+	v, _ := strconv.ParseFloat(os.Getenv(k), 64)
+	return v
+}
+
+// loadEnv reads KEY=VALUE lines without overriding variables already set.
+// Values are never printed.
+func loadEnv(path string) error {
+	f, err := os.Open(path) //nolint:gosec // path is a CLI flag chosen by the operator
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(strings.TrimPrefix(k, "export "))
+		v = strings.TrimSpace(v)
+		if i := strings.Index(v, " #"); i >= 0 {
+			v = strings.TrimSpace(v[:i])
+		}
+		v = strings.Trim(v, `"'`)
+		if _, set := os.LookupEnv(k); !set && v != "" {
+			_ = os.Setenv(k, v)
+		}
+	}
+	return sc.Err()
+}

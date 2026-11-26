@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"iter"
+	"time"
 )
 
 type Role string
@@ -39,10 +40,34 @@ type ChatRequest struct {
 	Metadata map[string]string
 }
 
+// Usage is what one call consumed. Providers fill the token fields from the
+// API response; the gateway fills CostUSD from the configured Price (providers
+// do not report money).
+//
+// CompletionTokens includes ReasoningTokens (reasoning models bill hidden
+// "thinking" tokens as output), and PromptTokens includes CachedPromptTokens.
 type Usage struct {
-	PromptTokens     int     `json:"prompt_tokens"`
-	CompletionTokens int     `json:"completion_tokens"`
-	CostUSD          float64 `json:"cost_usd"`
+	PromptTokens       int     `json:"prompt_tokens"`
+	CompletionTokens   int     `json:"completion_tokens"`
+	TotalTokens        int     `json:"total_tokens"`
+	CachedPromptTokens int     `json:"cached_prompt_tokens"`
+	ReasoningTokens    int     `json:"reasoning_tokens"`
+	CostUSD            float64 `json:"cost_usd"`
+}
+
+// CallMeta is the provider-side metadata of one call, kept for the usage log
+// and returned to callers in the `gateway` block. Nothing here is a secret.
+type CallMeta struct {
+	HTTPStatus         int               `json:"http_status"`
+	ProviderRequestID  string            `json:"provider_request_id,omitempty"` // x-request-id / apim-request-id / request-id
+	ProviderResponseID string            `json:"provider_response_id,omitempty"`
+	ProviderModel      string            `json:"provider_model,omitempty"` // model/version actually used (body "model")
+	SystemFingerprint  string            `json:"system_fingerprint,omitempty"`
+	Region             string            `json:"region,omitempty"`     // x-ms-region on Azure
+	RateLimit          map[string]string `json:"rate_limit,omitempty"` // x-ratelimit-*, retry-after
+	RawUsage           json.RawMessage   `json:"raw_usage,omitempty"`  // the provider's usage object, verbatim
+	LatencyMS          int64             `json:"latency_ms"`
+	TTFTMS             int64             `json:"ttft_ms,omitempty"` // streaming only: first content token
 }
 
 type ChatResponse struct {
@@ -51,13 +76,15 @@ type ChatResponse struct {
 	Model        string // concrete model name
 	FinishReason string
 	Usage        Usage
+	Meta         CallMeta
 }
 
-// Delta is one streamed piece. Usage and FinishReason are set on the last one.
+// Delta is one streamed piece. Usage, Meta and FinishReason are set on the last one.
 type Delta struct {
 	Text         string
 	FinishReason string
 	Usage        *Usage
+	Meta         *CallMeta
 }
 
 // Provider is implemented once per backend. Implementations must be safe for
@@ -76,7 +103,11 @@ type Error struct {
 	Provider  string
 	Status    int  // HTTP status, 0 if transport-level
 	Retryable bool // 429, 5xx, timeouts, connection resets
-	Err       error
+	// RetryAfter is the provider's Retry-After hint, zero when absent.
+	RetryAfter time.Duration
+	// Meta is whatever response metadata was available (request id, rate limits).
+	Meta CallMeta
+	Err  error
 }
 
 func (e *Error) Error() string { return "llm provider " + e.Provider + ": " + e.Err.Error() }
