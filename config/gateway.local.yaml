@@ -1,0 +1,36 @@
+# Azure-only routing for a machine that has just the Azure AI Foundry key.
+# Same schema as gateway.example.yaml. The deployment name comes from LLM_MODEL in
+# the example below; edit `model` if your deployment is named differently.
+# Prices: gpt-5.4-nano Global Standard, USD per 1M tokens (Azure Retail Prices API,
+# checked 2026-12-09). A Data Zone deployment is 10% higher (0.22 / 1.375 / 0.022).
+providers:
+  - name: azure
+    kind: azure_openai
+    base_url_env: AZURE_OPENAI_BASE_URL
+    api_key_env: AZURE_OPENAI_API_KEY
+    omit_temperature: true
+    timeout: 60s
+
+models:
+  smart:
+    chain:
+      - { provider: azure, model: gpt-5.4-nano-smirnov, price_in: 0.20, price_out: 1.25, price_cached_in: 0.02 }
+  extract:
+    chain:
+      - { provider: azure, model: gpt-5.4-nano-smirnov, price_in: 0.20, price_out: 1.25, price_cached_in: 0.02 }
+  fast:
+    chain:
+      - { provider: azure, model: gpt-5.4-nano-smirnov, price_in: 0.20, price_out: 1.25, price_cached_in: 0.02 }
+
+retry:
+  max_attempts: 3
+  base_delay: 300ms
+  max_delay: 5s
+  max_retry_after: 10s
+breaker:
+  threshold: 5
+  open_for: 30s
+cache:
+  enabled: true
+  max_entries: 5000
+  ttl: 24h

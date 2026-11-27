@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"unipd-voice-assistant/internal/llm"
+	"unipd-voice-assistant/internal/llm/gwconfig"
 	"unipd-voice-assistant/internal/llm/openai"
 	"unipd-voice-assistant/internal/llm/router"
 )
@@ -47,11 +48,17 @@ func run() error {
 	maxTokens := flag.Int("max-tokens", 400, "completion token limit (reasoning models spend part of it on hidden reasoning)")
 	legacy := flag.Bool("legacy-max-tokens", false, "send max_tokens instead of max_completion_tokens")
 	keepTemp := flag.Bool("temperature", false, "send temperature 0 (GPT-5 family rejects it)")
+	configPath := flag.String("config", "", "build the router from this gateway YAML (e.g. config/gateway.local.yaml) and send the request through it")
+	alias := flag.String("alias", "smart", "model alias to use with -config")
+	repeat := flag.Int("repeat", 1, "with -config: send the same temperature-0 request this many times (the 2nd should be a cache hit)")
 	breakPrimary := flag.Bool("break-primary", false, "route through the router with a deliberately invalid-key primary, to demonstrate fallback")
 	flag.Parse()
 
 	if err := loadEnv(*envFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if *configPath != "" {
+		return runConfigured(*configPath, *alias, *prompt, *maxTokens, *repeat)
 	}
 	cfg := openai.Config{Name: "azure", AzureKeyHeader: true, OmitTemperature: !*keepTemp, LegacyMaxTokens: *legacy}
 	cfg.APIKey, cfg.BaseURL = os.Getenv("AZURE_OPENAI_API_KEY"), os.Getenv("AZURE_OPENAI_BASE_URL")
@@ -155,6 +162,54 @@ func run() error {
 			rec.Usage.ReasoningTokens, rec.Usage.CompletionTokens)
 	}
 	return callErr
+}
+
+// runConfigured builds the router from a gateway YAML file and sends the same
+// temperature-0 request repeat times, printing one line per call.
+func runConfigured(path, alias, prompt string, maxTokens, repeat int) error {
+	f, err := gwconfig.Load(path)
+	if err != nil {
+		return err
+	}
+	var ledger llm.Ledger
+	if lp := os.Getenv("LLM_USAGE_LOG"); lp != "" {
+		fl, err := llm.NewFileLedger(lp)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = fl.Close() }()
+		ledger = fl
+	}
+	b, err := gwconfig.Build(f, os.Getenv, ledger)
+	if err != nil {
+		return err
+	}
+	for _, w := range b.Skipped {
+		fmt.Fprintln(os.Stderr, "warning:", w)
+	}
+	fmt.Fprintf(os.Stderr, "aliases: %s\n", strings.Join(b.Aliases, ", "))
+	zero := 0.0
+	var total float64
+	for i := 1; i <= repeat; i++ {
+		res, err := b.Router.Chat(context.Background(), llm.ChatRequest{Model: alias, MaxTokens: maxTokens, Temperature: &zero,
+			Messages: []llm.Message{{Role: llm.RoleUser, Content: prompt}},
+			Metadata: map[string]string{"caller": "llmprobe", "purpose": "config-demo"}})
+		if err != nil {
+			return fmt.Errorf("call %d: %w", i, err)
+		}
+		total += res.Usage.CostUSD
+		fmt.Printf("call %d: cached=%-5v attempts=%d provider=%s model=%s tokens=%d/%d cost_usd=%.8f latency=%dms\n",
+			i, res.Info.Cached, res.Info.Attempts, res.Info.Provider, res.Info.Model,
+			res.Usage.PromptTokens, res.Usage.CompletionTokens, res.Usage.CostUSD, res.Info.LatencyMS)
+		if i == 1 {
+			fmt.Printf("answer: %s\n", res.Content)
+		}
+	}
+	if b.Cache != nil {
+		st := b.Cache.Stats()
+		fmt.Printf("cache: hits=%d misses=%d entries=%d  total cost this run: $%.8f\n", st.Hits, st.Misses, b.Cache.Len(), total)
+	}
+	return nil
 }
 
 // runRouted sends one request through the router whose primary uses an invalid

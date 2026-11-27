@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"unipd-voice-assistant/internal/llm"
+	"unipd-voice-assistant/internal/llm/cache"
 	"unipd-voice-assistant/internal/llm/router"
 )
 
@@ -376,5 +377,106 @@ func TestStreamEarlyBreakDoesNotCountAsFailure(t *testing.T) {
 	text, _, err := collect(t, seq)
 	if err != nil || text != "ab" {
 		t.Fatalf("a client disconnect must not trip the breaker: text=%q err=%v", text, err)
+	}
+}
+
+func withCache(c *router.Config) { c.Cache = cache.New(100, time.Hour, nil) }
+
+func req0() llm.ChatRequest {
+	r := req()
+	zero := 0.0
+	r.Temperature = &zero
+	return r
+}
+
+func TestCacheHitSkipsProviderAndCostsNothing(t *testing.T) {
+	u := llm.Usage{PromptTokens: 1_000_000, CompletionTokens: 1_000_000, TotalTokens: 2_000_000}
+	a := &fake{name: "azure", steps: []step{ok("answer", u)}}
+	h := newHarness([]router.Target{tgt(a, "dep", llm.Price{In: 1, Out: 2})}, withCache)
+	ctx := context.Background()
+
+	first, err := h.r.Chat(ctx, req0())
+	if err != nil || first.Info.Cached || first.Usage.CostUSD != 3 {
+		t.Fatalf("first: %+v err=%v", first, err)
+	}
+	second, err := h.r.Chat(ctx, req0())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.callCount() != 1 {
+		t.Fatalf("provider called %d times, want 1", a.callCount())
+	}
+	if !second.Info.Cached || second.Content != "answer" || second.Info.Provider != "azure" || second.Info.Attempts != 0 {
+		t.Errorf("second info = %+v", second.Info)
+	}
+	if second.Usage.PromptTokens != 1_000_000 || second.Usage.CostUSD != 0 {
+		t.Errorf("hit must keep original token counts but cost 0: %+v", second.Usage)
+	}
+	if first.Info.RequestID == second.Info.RequestID {
+		t.Error("each request needs its own request id")
+	}
+	if len(h.led.recs) != 2 {
+		t.Fatalf("records = %d", len(h.led.recs))
+	}
+	hit := h.led.recs[1]
+	if !hit.Cached || hit.Usage != (llm.Usage{}) || hit.Status != "ok" || hit.Provider != "azure" || hit.Model != "m" {
+		t.Errorf("ledger must record a hit with zero usage so the log sums to real spend: %+v", hit)
+	}
+}
+
+func TestCacheNotUsedUnlessDeterministic(t *testing.T) {
+	half, bypass := 0.5, req0()
+	bypass.NoCache = true
+	tests := map[string]llm.ChatRequest{
+		"temperature unset": req(),
+		"temperature 0.5":   func() llm.ChatRequest { r := req(); r.Temperature = &half; return r }(),
+		"no-cache bypass":   bypass,
+	}
+	for name, r := range tests {
+		a := &fake{name: "a", steps: []step{ok("x", llm.Usage{})}}
+		h := newHarness([]router.Target{tgt(a, "m", llm.Price{})}, withCache)
+		for range 2 {
+			if _, err := h.r.Chat(context.Background(), r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if a.callCount() != 2 {
+			t.Errorf("%s: provider called %d times, want 2 (no caching)", name, a.callCount())
+		}
+	}
+}
+
+func TestCacheDoesNotStoreErrorsOrTruncatedAnswers(t *testing.T) {
+	a := &fake{name: "a", steps: []step{
+		fail(400, false, 0), // error: not cached
+		{resp: &llm.ChatResponse{Content: "cut off", FinishReason: "length"}}, // truncated: not cached
+		ok("complete", llm.Usage{}),
+	}}
+	h := newHarness([]router.Target{tgt(a, "m", llm.Price{})}, withCache)
+	ctx := context.Background()
+	_, _ = h.r.Chat(ctx, req0())
+	r2, _ := h.r.Chat(ctx, req0())
+	r3, _ := h.r.Chat(ctx, req0())
+	r4, _ := h.r.Chat(ctx, req0())
+	if r2.Content != "cut off" || r3.Content != "complete" || r3.Info.Cached || !r4.Info.Cached || r4.Content != "complete" {
+		t.Errorf("r2=%q r3=%q cached(r3)=%v r4=%q cached(r4)=%v", r2.Content, r3.Content, r3.Info.Cached, r4.Content, r4.Info.Cached)
+	}
+	if a.callCount() != 3 {
+		t.Errorf("calls = %d, want 3", a.callCount())
+	}
+}
+
+func TestStreamingIsNeverCached(t *testing.T) {
+	fin := llm.Delta{FinishReason: "stop", Usage: &llm.Usage{}, Meta: &llm.CallMeta{}}
+	a := &fake{name: "a", steps: []step{{deltas: []llm.Delta{{Text: "x"}, fin}}}}
+	h := newHarness([]router.Target{tgt(a, "m", llm.Price{})}, withCache)
+	for range 2 {
+		seq, _ := h.r.ChatStream(context.Background(), req0())
+		if _, _, err := collect(t, seq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a.callCount() != 2 {
+		t.Errorf("stream calls = %d, want 2", a.callCount())
 	}
 }

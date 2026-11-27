@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"unipd-voice-assistant/internal/llm"
+	"unipd-voice-assistant/internal/llm/cache"
 )
 
 // Target is one entry of an alias chain: a provider, the concrete model or
@@ -47,6 +48,9 @@ type Config struct {
 	Retry   RetryPolicy
 	Breaker BreakerConfig
 	Ledger  llm.Ledger // optional
+	// Cache, when set, serves repeated temperature-0 non-streaming requests
+	// without calling a provider. Streaming requests are never cached.
+	Cache Cache
 
 	// Injectable for tests.
 	Now   func() time.Time
@@ -79,6 +83,12 @@ type Info struct {
 type Result struct {
 	*llm.ChatResponse
 	Info Info
+}
+
+// Cache is satisfied by *cache.LRU.
+type Cache interface {
+	Get(key string) (*llm.ChatResponse, bool)
+	Set(key string, resp *llm.ChatResponse)
 }
 
 type Router struct {
@@ -146,8 +156,21 @@ type callState struct {
 	alias    string
 	start    time.Time
 	attempts int
+	cached   bool
 	lastErr  error
 	lastMeta llm.CallMeta
+}
+
+// namedProvider lets a cache hit be recorded under the provider that originally
+// produced the answer.
+type namedProvider string
+
+func (n namedProvider) Name() string { return string(n) }
+func (namedProvider) Chat(context.Context, llm.ChatRequest) (*llm.ChatResponse, error) {
+	return nil, errors.New("not callable")
+}
+func (namedProvider) ChatStream(context.Context, llm.ChatRequest) iter.Seq2[llm.Delta, error] {
+	return func(yield func(llm.Delta, error) bool) { yield(llm.Delta{}, errors.New("not callable")) }
 }
 
 func newRequestID(req llm.ChatRequest) string {
@@ -202,11 +225,11 @@ func (r *Router) judge(ctx context.Context, b *breaker, err error, attempt int) 
 }
 
 func (r *Router) record(st *callState, t *Target, req llm.ChatRequest, stream bool, idx int, usage llm.Usage, meta llm.CallMeta, finish string, err error) Info {
-	info := Info{RequestID: st.reqID, Alias: st.alias, Attempts: st.attempts, FallbackUsed: idx > 0,
+	info := Info{RequestID: st.reqID, Alias: st.alias, Attempts: st.attempts, FallbackUsed: idx > 0, Cached: st.cached,
 		LatencyMS: r.cfg.Now().Sub(st.start).Milliseconds()}
 	rec := llm.UsageRecord{TS: st.start.UTC(), RequestID: st.reqID, TraceID: req.Metadata["trace_id"],
 		Caller: req.Metadata["caller"], Purpose: req.Metadata["purpose"], ModelAlias: st.alias,
-		Stream: stream, Attempts: st.attempts, FallbackUsed: idx > 0, FinishReason: finish, Usage: usage, Meta: meta}
+		Stream: stream, Cached: st.cached, Attempts: st.attempts, FallbackUsed: idx > 0, FinishReason: finish, Usage: usage, Meta: meta}
 	if t != nil {
 		info.Provider, info.Model = t.Provider.Name(), t.Model
 		rec.Provider, rec.Model = info.Provider, info.Model
@@ -267,6 +290,21 @@ func (r *Router) Chat(ctx context.Context, req llm.ChatRequest) (*Result, error)
 		return nil, fmt.Errorf("%w: %q", ErrUnknownAlias, req.Model)
 	}
 	st := &callState{reqID: newRequestID(req), alias: req.Model, start: r.cfg.Now()}
+	useCache := r.cfg.Cache != nil && cache.Cacheable(req)
+	var ckey string
+	if useCache {
+		ckey = cache.Key(req)
+		if hit, ok := r.cfg.Cache.Get(ckey); ok {
+			// A hit costs nothing: the response shows the original token counts
+			// (clients may rely on them) with cost 0, but the ledger records
+			// zero usage so summing the log gives the real spend.
+			st.cached = true
+			hit.Usage.CostUSD = 0
+			t := Target{Provider: namedProvider(hit.Provider), Model: hit.Model}
+			info := r.record(st, &t, req, false, 0, llm.Usage{}, llm.CallMeta{}, hit.FinishReason, nil)
+			return &Result{ChatResponse: hit, Info: info}, nil
+		}
+	}
 	for idx := range chain {
 		t := chain[idx]
 		b := r.breakerFor(t)
@@ -281,6 +319,9 @@ func (r *Router) Chat(ctx context.Context, req llm.ChatRequest) (*Result, error)
 			resp, err := t.Provider.Chat(ctx, treq)
 			if err == nil {
 				b.success()
+				if useCache && cache.Storable(resp) {
+					r.cfg.Cache.Set(ckey, resp)
+				}
 				resp.Usage.CostUSD = t.Price.Cost(resp.Usage)
 				info := r.record(st, &t, req, false, idx, resp.Usage, resp.Meta, resp.FinishReason, nil)
 				return &Result{ChatResponse: resp, Info: info}, nil

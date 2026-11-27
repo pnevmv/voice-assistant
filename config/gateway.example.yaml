@@ -1,10 +1,22 @@
 # Gateway routing config. Contains NO secrets: providers read keys from env vars
 # named in `api_key_env`. Prices are USD per 1M tokens; verify against provider pricing pages.
+# Unknown keys are an error. Providers whose key is missing, or whose kind is not
+# implemented yet (anthropic, ollama), are skipped at startup with a warning; an
+# alias that is left with no provider is a startup error.
+#
+# This file describes the full target setup. For an Azure-only machine use
+# config/gateway.local.yaml (GATEWAY_CONFIG_FILE).
 providers:
   - name: openai
-    kind: openai_compatible
+    kind: openai_compatible          # Authorization: Bearer
     base_url_env: OPENAI_BASE_URL
     api_key_env: OPENAI_API_KEY
+  - name: azure
+    kind: azure_openai               # api-key header; Azure OpenAI / AI Foundry
+    base_url_env: AZURE_OPENAI_BASE_URL   # ".../openai/v1"; a trailing /responses is accepted
+    api_key_env: AZURE_OPENAI_API_KEY
+    omit_temperature: true           # GPT-5 family accepts only the default temperature
+    timeout: 60s
   - name: anthropic
     kind: anthropic
     api_key_env: ANTHROPIC_API_KEY
@@ -30,10 +42,14 @@ models:
       - { provider: ollama, model: bge-m3, price_in: 0, price_out: 0 }   # 1024 dims
 
 retry:
-  max_attempts: 3
-  base_delay: 300ms
+  max_attempts: 3          # per provider, including the first call
+  base_delay: 300ms        # doubles each retry, with jitter
   max_delay: 5s
+  max_retry_after: 10s     # a longer Retry-After skips to the next provider
+breaker:
+  threshold: 5             # consecutive failures that open a provider's breaker
+  open_for: 30s            # then one probe call is allowed
 cache:
   enabled: true
   max_entries: 5000
-  ttl: 24h        # only requests with temperature 0 are cached
+  ttl: 24h        # only non-streaming requests with temperature 0 are cached

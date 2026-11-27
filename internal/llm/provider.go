@@ -38,6 +38,8 @@ type ChatRequest struct {
 	JSONSchema json.RawMessage
 	// Metadata is free-form and used for accounting: caller, purpose, trace id.
 	Metadata map[string]string
+	// NoCache bypasses the response cache for this request (HTTP: Cache-Control: no-cache).
+	NoCache bool
 }
 
 // Usage is what one call consumed. Providers fill the token fields from the
