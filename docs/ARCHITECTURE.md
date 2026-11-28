@@ -245,20 +245,32 @@ Compatible with the OpenAI chat/embeddings wire format so any standard client (a
 }
 ```
 
-`model` is an **alias** from `config/gateway.example.yaml` (an ordered provider chain). Response = OpenAI shape plus:
+`model` is an **alias** from the gateway config (`config/gateway.local.yaml`, schema in `config/gateway.example.yaml`): an ordered provider chain. Response = OpenAI shape plus two extensions:
 
 ```json
 {
-  "id": "…", "model": "claude-sonnet-5-5",
+  "id": "chatcmpl-<request_id>", "object": "chat.completion", "model": "gpt-5.4-nano-2026-03-17",
   "choices": [{"index": 0, "message": {"role": "assistant", "content": "…"}, "finish_reason": "stop"}],
-  "usage": {"prompt_tokens": 1234, "completion_tokens": 210, "cost_usd": 0.0071},
-  "gateway": {"alias": "smart", "provider": "anthropic", "attempts": 2, "fallback_used": false, "cached": false, "request_id": "…", "latency_ms": 1840}
+  "usage": {"prompt_tokens": 1234, "completion_tokens": 210, "total_tokens": 1444, "cost_usd": 0.0071,
+            "prompt_tokens_details": {"cached_tokens": 0}, "completion_tokens_details": {"reasoning_tokens": 0}},
+  "gateway": {
+    "request_id": "…", "trace_id": "…", "alias": "smart", "provider": "azure", "model": "gpt-5.4-nano-smirnov",
+    "attempts": 2, "fallback_used": false, "cached": false, "latency_ms": 1840,
+    "meta": {"http_status": 200, "provider_request_id": "…", "provider_response_id": "…", "provider_model": "…",
+             "region": "East US", "rate_limit": {"x-ratelimit-remaining-tokens": "…"}, "raw_usage": {}, "latency_ms": 1585, "ttft_ms": 0}
+  }
 }
 ```
 
-**Streaming** (`"stream": true`): `text/event-stream`, standard OpenAI chunks (`data: {"choices":[{"delta":{"content":"…"}}]}`), terminated by `data: [DONE]`. The final chunk before `[DONE]` carries `usage` and `gateway`. Fallback is only possible **before the first token** is sent; a mid-stream provider failure ends the stream with an `error` event (clients retry the whole request).
+`cost_usd` is computed by the gateway from the configured per-1M-token prices (providers report tokens, never money; cached prompt tokens use `price_cached_in`, reasoning tokens are part of the completion tokens). A **cache hit** returns the original token counts with `cost_usd: 0` and `gateway.cached: true`; the usage ledger records it with zero usage so the log sums to real spend. `gateway.meta` is the provider's own metadata, kept verbatim (including `raw_usage`); it contains no secrets.
 
-**`POST /v1/embeddings`** — `{"model": "embed", "input": ["…"], "metadata": {…}}` → OpenAI shape, `data[i].embedding` (1024 floats, L2-normalised), `gateway` block as above. Passes `input_type` hint (`query`|`document`) as an extension field.
+Accepted request fields: `model`, `messages` (string or text-part content; roles system/user/assistant/developer), `temperature`, `max_tokens` / `max_completion_tokens`, `stop`, `stream`, `response_format` (`json_schema`), `metadata` (only `caller` and `purpose` are kept). `n` ≠ 1, `tools` and non-text content are rejected with `400 invalid_request`. Bodies over 1 MiB are rejected.
+
+Errors use the shape above: `invalid_request` (400), `model_not_found` (404), `provider_rejected` (400, the provider refused the request itself: no retry, no fallback), `provider_unavailable` (503, retryable), `timeout` (504), `client_closed_request` (499), `not_implemented` (501).
+
+**`POST /v1/embeddings`** — `{"model": "embed", "input": ["…"], "metadata": {…}}` → OpenAI shape, `data[i].embedding` (1024 floats, L2-normalised), `gateway` block as above. Passes `input_type` hint (`query`|`document`) as an extension field. **Not implemented yet**: returns `501 not_implemented` until an embedding provider is configured.
+
+**`GET /v1/models`** lists the servable aliases. **`GET /metrics`** (Prometheus text): `llm_requests_total{alias,provider,status}`, `llm_request_duration_seconds` (histogram), `llm_tokens_total{alias,kind}` (prompt, completion, cached_prompt, reasoning), `llm_cost_usd_total{alias}`, `llm_cache_hits_total`, `llm_fallback_total`. Alias labels are bounded to configured aliases (`unknown` for anything else). The gateway has no authentication: bind it to localhost or a private network (`GATEWAY_HTTP_ADDR=127.0.0.1:8081`).
 
 Headers: `X-Request-Id` (in/out), `traceparent`. `Cache-Control: no-cache` from the caller bypasses the cache.
 
