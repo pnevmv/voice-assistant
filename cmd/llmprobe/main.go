@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"unipd-voice-assistant/internal/llm"
+	"unipd-voice-assistant/internal/llm/client"
 	"unipd-voice-assistant/internal/llm/gwconfig"
 	"unipd-voice-assistant/internal/llm/openai"
 	"unipd-voice-assistant/internal/llm/router"
@@ -48,6 +49,7 @@ func run() error {
 	maxTokens := flag.Int("max-tokens", 400, "completion token limit (reasoning models spend part of it on hidden reasoning)")
 	legacy := flag.Bool("legacy-max-tokens", false, "send max_tokens instead of max_completion_tokens")
 	keepTemp := flag.Bool("temperature", false, "send temperature 0 (GPT-5 family rejects it)")
+	gatewayURL := flag.String("gateway", "", "send the request to a running gateway through the Go client (e.g. http://127.0.0.1:8081)")
 	configPath := flag.String("config", "", "build the router from this gateway YAML (e.g. config/gateway.local.yaml) and send the request through it")
 	alias := flag.String("alias", "smart", "model alias to use with -config")
 	repeat := flag.Int("repeat", 1, "with -config: send the same temperature-0 request this many times (the 2nd should be a cache hit)")
@@ -56,6 +58,9 @@ func run() error {
 
 	if err := loadEnv(*envFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if *gatewayURL != "" {
+		return runViaGateway(*gatewayURL, *alias, *prompt, *maxTokens, *repeat, *stream)
 	}
 	if *configPath != "" {
 		return runConfigured(*configPath, *alias, *prompt, *maxTokens, *repeat)
@@ -162,6 +167,38 @@ func run() error {
 			rec.Usage.ReasoningTokens, rec.Usage.CompletionTokens)
 	}
 	return callErr
+}
+
+// runViaGateway sends the request through the Go client to a running gateway.
+func runViaGateway(url, alias, prompt string, maxTokens, repeat int, stream bool) error {
+	c := client.New(url, client.WithCaller("llmprobe"))
+	ids, err := c.Models(context.Background())
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "gateway aliases: %s\n", strings.Join(ids, ", "))
+	zero := 0.0
+	for i := 1; i <= repeat; i++ {
+		req := client.Request{Model: alias, MaxTokens: maxTokens, Temperature: &zero, Purpose: "gateway-demo",
+			Messages: []llm.Message{{Role: llm.RoleUser, Content: prompt}}}
+		var r *client.Response
+		if stream {
+			r, err = client.Collect(c.ChatStream(context.Background(), req))
+		} else {
+			r, err = c.Chat(context.Background(), req)
+		}
+		if err != nil {
+			return fmt.Errorf("call %d: %w", i, err)
+		}
+		g := r.Gateway
+		fmt.Printf("call %d: stream=%-5v cached=%-5v attempts=%d provider=%s tokens=%d/%d cost_usd=%.8f latency=%dms ttft=%dms req=%s\n",
+			i, stream, g.Cached, g.Attempts, g.Provider, r.Usage.PromptTokens, r.Usage.CompletionTokens, r.Usage.CostUSD,
+			g.LatencyMS, g.Meta.TTFTMS, g.RequestID)
+		if i == 1 {
+			fmt.Printf("answer: %s\n", r.Content)
+		}
+	}
+	return nil
 }
 
 // runConfigured builds the router from a gateway YAML file and sends the same
