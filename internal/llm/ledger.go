@@ -2,6 +2,7 @@ package llm
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -26,6 +27,7 @@ type UsageRecord struct {
 	Status       string    `json:"status"` // ok | error
 	ErrorClass   string    `json:"error_class,omitempty"`
 	FinishReason string    `json:"finish_reason,omitempty"`
+	LatencyMS    int64     `json:"latency_ms"` // whole request, including retries and fallback
 	Usage        Usage     `json:"usage"`
 	Meta         CallMeta  `json:"meta"`
 }
@@ -63,3 +65,28 @@ func (l *FileLedger) Record(r UsageRecord) error {
 }
 
 func (l *FileLedger) Close() error { return l.f.Close() }
+
+// Multi fans a record out to several ledgers (for example the JSONL file and
+// Postgres). Every ledger is called even if another fails; the errors are
+// joined and are for logging only.
+func Multi(ledgers ...Ledger) Ledger {
+	var ls []Ledger
+	for _, l := range ledgers {
+		if l != nil {
+			ls = append(ls, l)
+		}
+	}
+	return multi(ls)
+}
+
+type multi []Ledger
+
+func (m multi) Record(r UsageRecord) error {
+	var errs []error
+	for _, l := range m {
+		if err := l.Record(r); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}

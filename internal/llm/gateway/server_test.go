@@ -486,3 +486,20 @@ func TestGatewayOverheadP95(t *testing.T) {
 		t.Errorf("p95 overhead %v exceeds 10ms", p95)
 	}
 }
+
+func TestMetricsCounterFunc(t *testing.T) {
+	m := gateway.NewMetrics()
+	var n float64 = 3
+	m.AddCounterFunc("llm_ledger_dropped_total", "Usage records dropped.", func() float64 { return n })
+	srv := httptest.NewServer(m.Handler())
+	defer srv.Close()
+	_, b := do(t, http.MethodGet, srv.URL, "", nil)
+	if !strings.Contains(string(b), "# TYPE llm_ledger_dropped_total counter\nllm_ledger_dropped_total 3\n") {
+		t.Errorf("func counter missing:\n%s", b)
+	}
+	n = 4 // read at scrape time, not registration time
+	_, b = do(t, http.MethodGet, srv.URL, "", nil)
+	if !strings.Contains(string(b), "llm_ledger_dropped_total 4") {
+		t.Errorf("value must be read on every scrape:\n%s", b)
+	}
+}

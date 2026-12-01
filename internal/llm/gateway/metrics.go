@@ -16,6 +16,19 @@ type Metrics struct {
 	mu       sync.Mutex
 	counters map[string]*counter
 	hist     map[string]*histogram
+	funcs    map[string]funcCounter // counters owned by other components (e.g. the usage ledger)
+}
+
+type funcCounter struct {
+	help string
+	fn   func() float64
+}
+
+// AddCounterFunc exposes a monotonically increasing value read at scrape time.
+func (m *Metrics) AddCounterFunc(name, help string, fn func() float64) {
+	m.mu.Lock()
+	m.funcs[name] = funcCounter{help: help, fn: fn}
+	m.mu.Unlock()
 }
 
 type counter struct {
@@ -38,7 +51,7 @@ type histSeries struct {
 var latencyBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}
 
 func NewMetrics() *Metrics {
-	m := &Metrics{counters: map[string]*counter{}, hist: map[string]*histogram{}}
+	m := &Metrics{counters: map[string]*counter{}, hist: map[string]*histogram{}, funcs: map[string]funcCounter{}}
 	m.counters["llm_requests_total"] = &counter{help: "Gateway requests by alias, serving provider and outcome.", series: map[string]float64{}}
 	m.counters["llm_tokens_total"] = &counter{help: "Tokens consumed (cache hits excluded), by alias and kind.", series: map[string]float64{}}
 	m.counters["llm_cost_usd_total"] = &counter{help: "Spend in USD computed from configured prices (cache hits excluded).", series: map[string]float64{}}
@@ -141,6 +154,15 @@ func (m *Metrics) write(out io.Writer) {
 		for _, k := range keys {
 			_, _ = fmt.Fprintf(w, "%s{%s} %s\n", n, k, num(c.series[k]))
 		}
+	}
+	fnames := make([]string, 0, len(m.funcs))
+	for n := range m.funcs {
+		fnames = append(fnames, n)
+	}
+	sort.Strings(fnames)
+	for _, n := range fnames {
+		f := m.funcs[n]
+		_, _ = fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s counter\n%s %s\n", n, f.help, n, n, num(f.fn()))
 	}
 	for n, h := range m.hist {
 		_, _ = fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s histogram\n", n, h.help, n)

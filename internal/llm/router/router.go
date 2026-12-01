@@ -229,7 +229,8 @@ func (r *Router) record(st *callState, t *Target, req llm.ChatRequest, stream bo
 		LatencyMS: r.cfg.Now().Sub(st.start).Milliseconds()}
 	rec := llm.UsageRecord{TS: st.start.UTC(), RequestID: st.reqID, TraceID: req.Metadata["trace_id"],
 		Caller: req.Metadata["caller"], Purpose: req.Metadata["purpose"], ModelAlias: st.alias,
-		Stream: stream, Cached: st.cached, Attempts: st.attempts, FallbackUsed: idx > 0, FinishReason: finish, Usage: usage, Meta: meta}
+		Stream: stream, Cached: st.cached, Attempts: st.attempts, FallbackUsed: idx > 0, FinishReason: finish,
+		LatencyMS: info.LatencyMS, Usage: usage, Meta: meta}
 	if t != nil {
 		info.Provider, info.Model = t.Provider.Name(), t.Model
 		rec.Provider, rec.Model = info.Provider, info.Model

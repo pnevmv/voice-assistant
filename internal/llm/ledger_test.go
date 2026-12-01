@@ -3,6 +3,7 @@ package llm_test
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -45,5 +46,25 @@ func TestFileLedgerWritesOneJSONLinePerRecord(t *testing.T) {
 	}
 	if len(ids) != 3 || ids[0] != "a" || ids[2] != "c" {
 		t.Errorf("ids = %v", ids)
+	}
+}
+
+type countLedger struct {
+	n   int
+	err error
+}
+
+func (c *countLedger) Record(llm.UsageRecord) error { c.n++; return c.err }
+
+func TestMultiCallsEveryLedgerEvenWhenOneFails(t *testing.T) {
+	boom := errors.New("pg down")
+	failing, ok := &countLedger{err: boom}, &countLedger{}
+	m := llm.Multi(failing, nil, ok) // nil ledgers are skipped
+	err := m.Record(llm.UsageRecord{RequestID: "x"})
+	if !errors.Is(err, boom) || failing.n != 1 || ok.n != 1 {
+		t.Errorf("err=%v failing=%d ok=%d: a failing ledger must not stop the others", err, failing.n, ok.n)
+	}
+	if err := llm.Multi().Record(llm.UsageRecord{}); err != nil {
+		t.Errorf("an empty Multi must be a no-op: %v", err)
 	}
 }
