@@ -391,16 +391,26 @@ func TestStreamErrorMidwayIsAnErrorEventWithoutDone(t *testing.T) {
 	}
 }
 
-func TestModelsAndEmbeddingsPlaceholder(t *testing.T) {
+func TestModels(t *testing.T) {
 	e := newEnv(t, okResp)
 	_, b := do(t, http.MethodGet, e.srv.URL+"/v1/models", "", nil)
 	data := decode(t, b)["data"].([]any)
 	if len(data) != 1 || data[0].(map[string]any)["id"] != "smart" {
 		t.Errorf("models = %s", b)
 	}
-	resp2, b2 := do(t, http.MethodPost, e.srv.URL+"/v1/embeddings", `{"model":"embed","input":["x"]}`, nil)
-	if resp2.StatusCode != http.StatusNotImplemented || get(decode(t, b2), "error", "code") != "not_implemented" {
-		t.Errorf("%d %s", resp2.StatusCode, b2)
+}
+
+// chatOnly satisfies Chatter but not Embedder.
+type chatOnly struct{ gateway.Chatter }
+
+func TestEmbeddingsAre501WithoutAnEmbedder(t *testing.T) {
+	mux := http.NewServeMux()
+	gateway.New(chatOnly{}, []string{"smart"}, nil, nil).Routes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	resp, b := do(t, http.MethodPost, srv.URL+"/v1/embeddings", `{"model":"embed","input":"x"}`, nil)
+	if resp.StatusCode != http.StatusNotImplemented || get(decode(t, b), "error", "code") != "not_implemented" {
+		t.Errorf("%d %s", resp.StatusCode, b)
 	}
 }
 

@@ -10,6 +10,11 @@ providers:
     api_key_env: AZURE_OPENAI_API_KEY
     omit_temperature: true
     timeout: 60s
+  - name: ollama                     # local embeddings: `docker compose --profile local-llm up -d ollama`
+    kind: ollama                     # then `docker compose --profile local-llm exec ollama ollama pull bge-m3`
+    base_url: http://localhost:11434
+    base_url_env: OLLAMA_BASE_URL
+    timeout: 120s                    # the first call after idle loads the model (a few seconds)
 
 models:
   smart:
@@ -21,6 +26,12 @@ models:
   fast:
     chain:
       - { provider: azure, model: gpt-5.4-nano-smirnov, price_in: 0.20, price_out: 1.25, price_cached_in: 0.02 }
+
+  embed:
+    type: embedding
+    dimensions: 1024                 # bge-m3; enforced on every vector
+    chain:
+      - { provider: ollama, model: bge-m3, price_in: 0, price_out: 0 }
 
 retry:
   max_attempts: 3

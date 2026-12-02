@@ -144,7 +144,7 @@ func TestLocalConfigBuildsWithAzureOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err := gwconfig.Build(f, env(map[string]string{"AZURE_OPENAI_BASE_URL": "https://x/openai/v1/responses", "AZURE_OPENAI_API_KEY": "k"}), nil)
-	if err != nil || strings.Join(b.Aliases, ",") != "extract,fast,smart" {
+	if err != nil || strings.Join(b.Aliases, ",") != "embed,extract,fast,smart" {
 		t.Fatalf("err=%v aliases=%v", err, b.Aliases)
 	}
 }
@@ -154,5 +154,64 @@ func TestExampleConfigNeedsKeysForItsAliases(t *testing.T) {
 	_, err := gwconfig.Build(f, env(nil), nil)
 	if err == nil {
 		t.Fatal("the example config cannot be served with no keys at all")
+	}
+}
+
+func TestEmbeddingAliasValidation(t *testing.T) {
+	const head = "providers: [{name: o, kind: ollama, base_url: 'http://x'}, {name: a, kind: azure_openai, base_url: 'http://y', api_key_env: K}]\n"
+	tests := []struct{ name, yaml, want string }{
+		{"needs dimensions", head + "models: {e: {type: embedding, chain: [{provider: o, model: m}]}}", "needs dimensions"},
+		{"dimensions on chat", head + "models: {c: {dimensions: 8, chain: [{provider: a, model: m}]}}", "only applies to type: embedding"},
+		{"unknown type", head + "models: {c: {type: image, chain: [{provider: a, model: m}]}}", `unknown type "image"`},
+		{"azure cannot embed yet", head + "models: {e: {type: embedding, dimensions: 8, chain: [{provider: a, model: m}]}}", "cannot serve embeddings"},
+	}
+	for _, tt := range tests {
+		if _, err := gwconfig.Parse([]byte(tt.yaml)); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: err = %v, want containing %q", tt.name, err, tt.want)
+		}
+	}
+}
+
+func TestBuildEmbeddingAndChatSideBySide(t *testing.T) {
+	f, err := gwconfig.Parse([]byte(`
+providers:
+  - { name: o, kind: ollama, base_url: "http://localhost:11434" }
+  - { name: a, kind: azure_openai, base_url: "http://x/openai/v1", api_key_env: K }
+models:
+  smart: { chain: [{ provider: a, model: dep }] }
+  embed: { type: embedding, dimensions: 1024, chain: [{ provider: o, model: bge-m3 }] }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := gwconfig.Build(f, env(map[string]string{"K": "k"}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(b.Aliases, ",") != "embed,smart" || strings.Join(b.EmbeddingAliases, ",") != "embed" || len(b.Skipped) != 0 {
+		t.Errorf("aliases=%v embedding=%v skipped=%v", b.Aliases, b.EmbeddingAliases, b.Skipped)
+	}
+}
+
+func TestOllamaInAChatChainIsSkippedWithAReason(t *testing.T) {
+	f, err := gwconfig.Parse([]byte(`
+providers:
+  - { name: o, kind: ollama, base_url: "http://localhost:11434" }
+models:
+  fast: { chain: [{ provider: o, model: qwen2.5 }] }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = gwconfig.Build(f, env(nil), nil)
+	if err == nil || !strings.Contains(err.Error(), "does not support chat yet") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestEmbeddingAliasWithoutBaseURLIsAnError(t *testing.T) {
+	f, _ := gwconfig.Parse([]byte("providers: [{name: o, kind: ollama, base_url_env: OLLAMA_URL}]\nmodels: {e: {type: embedding, dimensions: 4, chain: [{provider: o, model: m}]}}"))
+	if _, err := gwconfig.Build(f, env(nil), nil); err == nil || !strings.Contains(err.Error(), "OLLAMA_URL") {
+		t.Errorf("err = %v", err)
 	}
 }

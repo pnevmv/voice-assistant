@@ -22,6 +22,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -50,6 +51,7 @@ func run() error {
 	legacy := flag.Bool("legacy-max-tokens", false, "send max_tokens instead of max_completion_tokens")
 	keepTemp := flag.Bool("temperature", false, "send temperature 0 (GPT-5 family rejects it)")
 	gatewayURL := flag.String("gateway", "", "send the request to a running gateway through the Go client (e.g. http://127.0.0.1:8081)")
+	embedTexts := flag.String("embed", "", `with -gateway: embed these texts, separated by "|", and print dimensions, norms and pairwise cosine similarity`)
 	configPath := flag.String("config", "", "build the router from this gateway YAML (e.g. config/gateway.local.yaml) and send the request through it")
 	alias := flag.String("alias", "smart", "model alias to use with -config")
 	repeat := flag.Int("repeat", 1, "with -config: send the same temperature-0 request this many times (the 2nd should be a cache hit)")
@@ -58,6 +60,9 @@ func run() error {
 
 	if err := loadEnv(*envFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if *gatewayURL != "" && *embedTexts != "" {
+		return runEmbed(*gatewayURL, *alias, strings.Split(*embedTexts, "|"))
 	}
 	if *gatewayURL != "" {
 		return runViaGateway(*gatewayURL, *alias, *prompt, *maxTokens, *repeat, *stream)
@@ -167,6 +172,38 @@ func run() error {
 			rec.Usage.ReasoningTokens, rec.Usage.CompletionTokens)
 	}
 	return callErr
+}
+
+// runEmbed embeds the texts through the gateway and prints sizes and similarities.
+func runEmbed(url, alias string, texts []string) error {
+	if alias == "smart" { // the chat default makes no sense here
+		alias = "embed"
+	}
+	c := client.New(url, client.WithCaller("llmprobe"))
+	r, err := c.Embed(context.Background(), client.EmbedRequest{Model: alias, Input: texts, Purpose: "embed-demo", InputType: "query"})
+	if err != nil {
+		return err
+	}
+	g := r.Gateway
+	fmt.Printf("alias=%s provider=%s model=%s vectors=%d dims=%d tokens=%d cost_usd=%.8f latency=%dms request=%s\n",
+		alias, g.Provider, r.Model, len(r.Vectors), len(r.Vectors[0]), r.Usage.PromptTokens, r.Usage.CostUSD, g.LatencyMS, g.RequestID)
+	for i, v := range r.Vectors {
+		var n float64
+		for _, x := range v {
+			n += float64(x) * float64(x)
+		}
+		fmt.Printf("  [%d] norm=%.4f  %q\n", i, math.Sqrt(n), texts[i])
+	}
+	for i := range r.Vectors {
+		for j := i + 1; j < len(r.Vectors); j++ {
+			var dot float64
+			for k := range r.Vectors[i] {
+				dot += float64(r.Vectors[i][k]) * float64(r.Vectors[j][k])
+			}
+			fmt.Printf("  cosine[%d,%d] = %.3f\n", i, j, dot)
+		}
+	}
+	return nil
 }
 
 // runViaGateway sends the request through the Go client to a running gateway.

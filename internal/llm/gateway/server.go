@@ -30,8 +30,15 @@ type Chatter interface {
 	ChatStream(ctx context.Context, req llm.ChatRequest) (iter.Seq2[llm.Delta, error], *router.Info)
 }
 
+// Embedder serves /v1/embeddings (*router.Router satisfies it). When the router
+// handed to New does not implement it, the endpoint answers 501.
+type Embedder interface {
+	Embed(ctx context.Context, req llm.EmbedRequest) (*router.EmbedResult, error)
+}
+
 type Server struct {
 	Router  Chatter
+	Embed   Embedder
 	Aliases []string // aliases that can be served; used by /v1/models and to bound metric labels
 	Metrics *Metrics
 	Log     *slog.Logger
@@ -49,7 +56,11 @@ func New(r Chatter, aliases []string, m *Metrics, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Server{Router: r, Aliases: a, Metrics: m, Log: log, MaxBody: 1 << 20, now: time.Now}
+	srv := &Server{Router: r, Aliases: a, Metrics: m, Log: log, MaxBody: 1 << 20, now: time.Now}
+	if e, ok := r.(Embedder); ok {
+		srv.Embed = e
+	}
+	return srv
 }
 
 // Routes mounts the gateway on mux (health endpoints are added by platform.Run).
@@ -207,13 +218,6 @@ func (s *Server) models(w http.ResponseWriter, _ *http.Request) {
 		data = append(data, map[string]any{"id": a, "object": "model", "owned_by": "gateway"})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
-}
-
-// embeddings is a placeholder until an embedding provider exists (M1 follow-up).
-func (s *Server) embeddings(w http.ResponseWriter, r *http.Request) {
-	rc := s.requestContext(w, r)
-	rc.fail(w, http.StatusNotImplemented, apiError{Code: "not_implemented",
-		Message: "embeddings are not available yet: no embedding provider is configured"})
 }
 
 // ---- streaming ------------------------------------------------------------

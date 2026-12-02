@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -478,5 +479,121 @@ func TestStreamingIsNeverCached(t *testing.T) {
 	}
 	if a.callCount() != 2 {
 		t.Errorf("stream calls = %d, want 2", a.callCount())
+	}
+}
+
+// ---- embeddings -------------------------------------------------------------
+
+type embStep struct {
+	resp *llm.EmbedResponse
+	err  error
+}
+
+type fakeEmb struct {
+	name  string
+	mu    sync.Mutex
+	steps []embStep
+	calls int
+	last  llm.EmbedRequest
+}
+
+func (f *fakeEmb) Name() string { return f.name }
+func (f *fakeEmb) Embed(_ context.Context, req llm.EmbedRequest) (*llm.EmbedResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.last = req
+	i := f.calls
+	if i >= len(f.steps) {
+		i = len(f.steps) - 1
+	}
+	f.calls++
+	s := f.steps[i]
+	if s.err != nil {
+		return nil, s.err
+	}
+	r := *s.resp
+	r.Provider = f.name
+	return &r, nil
+}
+
+func vecs(dims int, n int) *llm.EmbedResponse {
+	e := make([][]float32, n)
+	for i := range e {
+		e[i] = make([]float32, dims)
+		e[i][0] = 1
+	}
+	return &llm.EmbedResponse{Embeddings: e, Model: "bge-m3", Usage: llm.Usage{PromptTokens: 10, TotalTokens: 10},
+		Meta: llm.CallMeta{ProviderRequestID: "emb-1"}}
+}
+
+func embHarness(chain router.EmbedChain, mod func(*router.Config)) *harness {
+	return newHarness(nil, func(c *router.Config) {
+		c.Embeddings = map[string]router.EmbedChain{"embed": chain}
+		if mod != nil {
+			mod(c)
+		}
+	})
+}
+
+func embReq() llm.EmbedRequest {
+	return llm.EmbedRequest{Model: "embed", Input: []string{"a", "b"}, InputType: "document",
+		Metadata: map[string]string{"caller": "indexer", "purpose": "embed", "request_id": "emb-req"}}
+}
+
+func TestEmbedSuccessCostAndLedger(t *testing.T) {
+	p := &fakeEmb{name: "ollama", steps: []embStep{{resp: vecs(4, 2)}}}
+	h := embHarness(router.EmbedChain{Targets: []router.EmbedTarget{{Embedder: p, Model: "bge-m3", Price: llm.Price{In: 100}}}, Dimensions: 4}, nil)
+	res, err := h.r.Embed(context.Background(), embReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Embeddings) != 2 || res.Usage.CostUSD != 0.001 || res.Info.Alias != "embed" || res.Info.Provider != "ollama" || res.Info.Model != "bge-m3" || res.Info.RequestID != "emb-req" {
+		t.Errorf("res = %+v info=%+v", res, res.Info)
+	}
+	if p.last.Model != "bge-m3" || p.last.InputType != "document" || len(p.last.Input) != 2 {
+		t.Errorf("provider got %+v (the alias must be replaced by the concrete model)", p.last)
+	}
+	rec := h.led.recs[0]
+	if rec.Caller != "indexer" || rec.Purpose != "embed" || rec.Usage.PromptTokens != 10 || rec.Meta.ProviderRequestID != "emb-1" || rec.Status != "ok" || rec.Stream {
+		t.Errorf("ledger = %+v", rec)
+	}
+}
+
+func TestEmbedRetriesThenFallsBack(t *testing.T) {
+	a := &fakeEmb{name: "a", steps: []embStep{{err: &llm.Error{Provider: "a", Status: 503, Retryable: true, Err: errors.New("down")}}}}
+	b := &fakeEmb{name: "b", steps: []embStep{{resp: vecs(4, 2)}}}
+	h := embHarness(router.EmbedChain{Targets: []router.EmbedTarget{{Embedder: a, Model: "m1"}, {Embedder: b, Model: "m2"}}}, nil)
+	res, err := h.r.Embed(context.Background(), embReq())
+	if err != nil || !res.Info.FallbackUsed || res.Info.Attempts != 4 || res.Info.Provider != "b" || a.calls != 3 {
+		t.Fatalf("res=%+v err=%v a.calls=%d", res, err, a.calls)
+	}
+}
+
+func TestEmbedRejectsWrongDimensionsAndNeverReturnsThem(t *testing.T) {
+	wrong := &fakeEmb{name: "wrong", steps: []embStep{{resp: vecs(768, 2)}}}
+	right := &fakeEmb{name: "right", steps: []embStep{{resp: vecs(1024, 2)}}}
+	h := embHarness(router.EmbedChain{Targets: []router.EmbedTarget{{Embedder: wrong, Model: "m"}, {Embedder: right, Model: "m"}}, Dimensions: 1024}, nil)
+	res, err := h.r.Embed(context.Background(), embReq())
+	if err != nil || res.Info.Provider != "right" || wrong.calls != 1 || len(res.Embeddings[0]) != 1024 {
+		t.Fatalf("a dimension mismatch must not be retried and must fall back: err=%v wrong.calls=%d", err, wrong.calls)
+	}
+
+	h2 := embHarness(router.EmbedChain{Targets: []router.EmbedTarget{{Embedder: &fakeEmb{name: "w", steps: []embStep{{resp: vecs(768, 1)}}}, Model: "m"}}, Dimensions: 1024}, nil)
+	res, err = h2.r.Embed(context.Background(), embReq())
+	if res != nil || !errors.Is(err, llm.ErrAllProvidersFailed) || !strings.Contains(err.Error(), "dimension") {
+		t.Errorf("wrong-sized vectors must never be returned: res=%v err=%v", res, err)
+	}
+}
+
+func TestEmbedUnknownAliasAndBadRequest(t *testing.T) {
+	h := embHarness(router.EmbedChain{Targets: []router.EmbedTarget{{Embedder: &fakeEmb{name: "a", steps: []embStep{{err: &llm.Error{Provider: "a", Status: 404, Err: errors.New("model not found")}}}}, Model: "m"}}}, nil)
+	r := embReq()
+	r.Model = "nope"
+	if _, err := h.r.Embed(context.Background(), r); !errors.Is(err, router.ErrUnknownAlias) {
+		t.Errorf("unknown alias: %v", err)
+	}
+	// 404 from the provider (model not pulled) is a provider problem, so it ends as "all providers failed".
+	if _, err := h.r.Embed(context.Background(), embReq()); !errors.Is(err, llm.ErrAllProvidersFailed) {
+		t.Errorf("model-not-found: %v", err)
 	}
 }

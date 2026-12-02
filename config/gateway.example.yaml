@@ -1,7 +1,7 @@
 # Gateway routing config. Contains NO secrets: providers read keys from env vars
 # named in `api_key_env`. Prices are USD per 1M tokens; verify against provider pricing pages.
 # Unknown keys are an error. Providers whose key is missing, or whose kind is not
-# implemented yet (anthropic, ollama), are skipped at startup with a warning; an
+# implemented yet (anthropic; ollama chat), are skipped at startup with a warning; an
 # alias that is left with no provider is a startup error.
 #
 # This file describes the full target setup. For an Azure-only machine use
@@ -21,8 +21,9 @@ providers:
     kind: anthropic
     api_key_env: ANTHROPIC_API_KEY
   - name: ollama
-    kind: ollama
-    base_url_env: OLLAMA_BASE_URL
+    kind: ollama                     # embeddings only for now (chat is not implemented)
+    base_url: http://localhost:11434
+    base_url_env: OLLAMA_BASE_URL    # overrides base_url when set
 
 # Callers use aliases; the first entry is primary, the rest are fallbacks in order.
 models:
@@ -38,8 +39,10 @@ models:
       - { provider: anthropic, model: claude-haiku-5-5,  price_in: 0, price_out: 0 }
       - { provider: ollama,    model: qwen2.5:7b,        price_in: 0, price_out: 0 }
   embed:
+    type: embedding            # served by /v1/embeddings; "chat" (default) is for /v1/chat/completions
+    dimensions: 1024           # enforced on every vector: the DB column has a fixed size
     chain:
-      - { provider: ollama, model: bge-m3, price_in: 0, price_out: 0 }   # 1024 dims
+      - { provider: ollama, model: bge-m3, price_in: 0, price_out: 0 }
 
 retry:
   max_attempts: 3          # per provider, including the first call

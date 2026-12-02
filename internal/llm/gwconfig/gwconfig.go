@@ -18,6 +18,7 @@ import (
 
 	"unipd-voice-assistant/internal/llm"
 	"unipd-voice-assistant/internal/llm/cache"
+	"unipd-voice-assistant/internal/llm/ollama"
 	"unipd-voice-assistant/internal/llm/openai"
 	"unipd-voice-assistant/internal/llm/router"
 )
@@ -49,8 +50,18 @@ type Provider struct {
 	Timeout         time.Duration `yaml:"timeout"` // per HTTP call, default 120s
 }
 
+const (
+	TypeChat      = "chat" // default
+	TypeEmbedding = "embedding"
+)
+
 type Model struct {
+	// Type is "chat" (default) or "embedding".
+	Type  string   `yaml:"type"`
 	Chain []Target `yaml:"chain"` // first is primary, the rest are fallbacks in order
+	// Dimensions is the vector size of an embedding alias. It is required there
+	// and enforced on every response: the vector column has a fixed size.
+	Dimensions int `yaml:"dimensions"`
 }
 
 type Target struct {
@@ -108,6 +119,7 @@ func (f *File) Validate() error {
 	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
 
 	known := map[string]bool{}
+	kinds := map[string]string{}
 	for i, p := range f.Providers {
 		switch {
 		case p.Name == "":
@@ -116,6 +128,7 @@ func (f *File) Validate() error {
 			add("providers: duplicate name %q", p.Name)
 		}
 		known[p.Name] = true
+		kinds[p.Name] = p.Kind
 		switch p.Kind {
 		case KindOpenAICompatible, KindAzureOpenAI, KindAnthropic, KindOllama:
 		default:
@@ -135,6 +148,18 @@ func (f *File) Validate() error {
 	sort.Strings(aliases)
 	for _, a := range aliases {
 		m := f.Models[a]
+		switch m.Type {
+		case "", TypeChat:
+			if m.Dimensions != 0 {
+				add("models.%s: dimensions only applies to type: embedding", a)
+			}
+		case TypeEmbedding:
+			if m.Dimensions <= 0 {
+				add("models.%s: an embedding alias needs dimensions > 0 (bge-m3 is 1024)", a)
+			}
+		default:
+			add("models.%s: unknown type %q (chat or embedding)", a, m.Type)
+		}
 		if len(m.Chain) == 0 {
 			add("models.%s: empty chain", a)
 		}
@@ -144,6 +169,9 @@ func (f *File) Validate() error {
 			}
 			if t.Model == "" {
 				add("models.%s.chain[%d]: model is required", a, i)
+			}
+			if m.Type == TypeEmbedding && kinds[t.Provider] != "" && kinds[t.Provider] != KindOllama {
+				add("models.%s.chain[%d]: provider %q (kind %s) cannot serve embeddings yet", a, i, t.Provider, kinds[t.Provider])
 			}
 			if t.PriceIn < 0 || t.PriceOut < 0 || t.PriceCachedIn < 0 {
 				add("models.%s.chain[%d]: negative price", a, i)
@@ -173,60 +201,81 @@ type Built struct {
 	// Skipped explains each provider that was left out (missing key, kind not
 	// implemented yet). Log these at startup.
 	Skipped []string
-	// Aliases lists the aliases that can be served, sorted.
+	// Aliases lists every alias that can be served (chat and embedding), sorted.
 	Aliases []string
+	// EmbeddingAliases is the subset of Aliases that serve /v1/embeddings.
+	EmbeddingAliases []string
+}
+
+// capability is what one configured provider can do on this machine.
+type capability struct {
+	chat              llm.Provider
+	embedder          llm.Embedder
+	chatWhy, embedWhy string // why not, for error messages
 }
 
 // Build creates the providers and the router. getenv is os.Getenv in
-// production. Providers that cannot be created are skipped and removed from
-// every chain; an alias whose chain becomes empty is an error, because
-// serving it would be impossible.
+// production. A provider that cannot be created (missing key, kind not
+// implemented yet) is skipped and removed from every chain; an alias left with
+// no usable provider is an error, because serving it would be impossible.
 func Build(f *File, getenv func(string) string, ledger llm.Ledger) (*Built, error) {
 	out := &Built{}
-	providers := map[string]llm.Provider{}
-	skipReason := map[string]string{}
+	caps := map[string]capability{}
 	for _, p := range f.Providers {
-		prov, why := buildProvider(p, getenv)
-		if prov == nil {
-			skipReason[p.Name] = why
-			out.Skipped = append(out.Skipped, fmt.Sprintf("provider %q skipped: %s", p.Name, why))
-			continue
+		c := buildProvider(p, getenv)
+		caps[p.Name] = c
+		if c.chat == nil && c.embedder == nil {
+			out.Skipped = append(out.Skipped, fmt.Sprintf("provider %q skipped: %s", p.Name, c.chatWhy))
 		}
-		providers[p.Name] = prov
 	}
 
-	aliases := map[string][]router.Target{}
+	chat := map[string][]router.Target{}
+	embed := map[string]router.EmbedChain{}
 	var errs []error
 	for name, m := range f.Models {
-		var chain []router.Target
+		isEmbed := m.Type == TypeEmbedding
 		var dropped []string
+		var targets []router.Target
+		var etargets []router.EmbedTarget
 		for _, t := range m.Chain {
-			prov, ok := providers[t.Provider]
-			if !ok {
-				dropped = append(dropped, fmt.Sprintf("%s (%s)", t.Provider, skipReason[t.Provider]))
-				continue
+			c := caps[t.Provider]
+			price := llm.Price{In: t.PriceIn, Out: t.PriceOut, CachedIn: t.PriceCachedIn}
+			switch {
+			case isEmbed && c.embedder != nil:
+				etargets = append(etargets, router.EmbedTarget{Embedder: c.embedder, Model: t.Model, Price: price})
+			case !isEmbed && c.chat != nil:
+				targets = append(targets, router.Target{Provider: c.chat, Model: t.Model, Price: price})
+			case isEmbed:
+				dropped = append(dropped, fmt.Sprintf("%s (%s)", t.Provider, c.embedWhy))
+			default:
+				dropped = append(dropped, fmt.Sprintf("%s (%s)", t.Provider, c.chatWhy))
 			}
-			chain = append(chain, router.Target{Provider: prov, Model: t.Model,
-				Price: llm.Price{In: t.PriceIn, Out: t.PriceOut, CachedIn: t.PriceCachedIn}})
 		}
-		if len(chain) == 0 {
+		if len(targets)+len(etargets) == 0 {
 			errs = append(errs, fmt.Errorf("alias %q has no usable provider: %s", name, strings.Join(dropped, "; ")))
 			continue
 		}
-		aliases[name] = chain
 		out.Aliases = append(out.Aliases, name)
+		if isEmbed {
+			embed[name] = router.EmbedChain{Targets: etargets, Dimensions: m.Dimensions}
+			out.EmbeddingAliases = append(out.EmbeddingAliases, name)
+		} else {
+			chat[name] = targets
+		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
 	sort.Strings(out.Aliases)
+	sort.Strings(out.EmbeddingAliases)
 	sort.Strings(out.Skipped)
 
 	cfg := router.Config{
-		Aliases: aliases,
-		Retry:   router.RetryPolicy{MaxAttempts: f.Retry.MaxAttempts, BaseDelay: f.Retry.BaseDelay, MaxDelay: f.Retry.MaxDelay, MaxRetryAfter: f.Retry.MaxRetryAfter},
-		Breaker: router.BreakerConfig{Threshold: f.Breaker.Threshold, OpenFor: f.Breaker.OpenFor},
-		Ledger:  ledger,
+		Aliases:    chat,
+		Embeddings: embed,
+		Retry:      router.RetryPolicy{MaxAttempts: f.Retry.MaxAttempts, BaseDelay: f.Retry.BaseDelay, MaxDelay: f.Retry.MaxDelay, MaxRetryAfter: f.Retry.MaxRetryAfter},
+		Breaker:    router.BreakerConfig{Threshold: f.Breaker.Threshold, OpenFor: f.Breaker.OpenFor},
+		Ledger:     ledger,
 	}
 	if f.Cache.Enabled {
 		max, ttl := f.Cache.MaxEntries, f.Cache.TTL
@@ -243,16 +292,16 @@ func Build(f *File, getenv func(string) string, ledger llm.Ledger) (*Built, erro
 	return out, nil
 }
 
-func buildProvider(p Provider, getenv func(string) string) (llm.Provider, string) {
-	switch p.Kind {
-	case KindAnthropic, KindOllama:
-		return nil, "kind " + p.Kind + " is not implemented yet"
+func buildProvider(p Provider, getenv func(string) string) capability {
+	none := func(why string) capability { return capability{chatWhy: why, embedWhy: why} }
+	if p.Kind == KindAnthropic {
+		return none("kind anthropic is not implemented yet")
 	}
 	var key string
 	if p.APIKeyEnv != "" {
 		key = getenv(p.APIKeyEnv)
 		if key == "" {
-			return nil, "environment variable " + p.APIKeyEnv + " is empty"
+			return none("environment variable " + p.APIKeyEnv + " is empty")
 		}
 	}
 	base := p.BaseURL
@@ -262,18 +311,24 @@ func buildProvider(p Provider, getenv func(string) string) (llm.Provider, string
 		}
 	}
 	if base == "" {
-		return nil, "no base URL (set base_url or the " + p.BaseURLEnv + " variable)"
+		return none("no base URL (set base_url or the " + p.BaseURLEnv + " variable)")
 	}
 	timeout := p.Timeout
 	if timeout == 0 {
 		timeout = 120 * time.Second
 	}
-	return openai.New(openai.Config{
+	hc := &http.Client{Timeout: timeout}
+	if p.Kind == KindOllama {
+		o := ollama.New(ollama.Config{Name: p.Name, BaseURL: base, HTTPClient: hc})
+		return capability{embedder: o, chatWhy: "kind ollama does not support chat yet"}
+	}
+	c := openai.New(openai.Config{
 		Name: p.Name, BaseURL: base, APIKey: key,
 		AzureKeyHeader:  p.Kind == KindAzureOpenAI,
 		APIVersion:      p.APIVersion,
 		OmitTemperature: p.OmitTemperature,
 		LegacyMaxTokens: p.LegacyMaxTokens,
-		HTTPClient:      &http.Client{Timeout: timeout},
-	}), ""
+		HTTPClient:      hc,
+	})
+	return capability{chat: c, embedWhy: "kind " + p.Kind + " does not support embeddings yet"}
 }

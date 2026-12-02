@@ -117,3 +117,29 @@ func (e *Error) Unwrap() error { return e.Err }
 
 // ErrAllProvidersFailed is returned when the whole chain is exhausted.
 var ErrAllProvidersFailed = errors.New("all providers failed")
+
+// EmbedRequest asks for one vector per input. Model is a gateway alias
+// ("embed") at the router and the concrete model name at a provider.
+type EmbedRequest struct {
+	Model string
+	Input []string
+	// InputType is a hint, "query" or "document"; providers that do not use it ignore it.
+	InputType string
+	Metadata  map[string]string
+}
+
+// EmbedResponse holds one L2-normalised vector per input, in input order.
+type EmbedResponse struct {
+	Embeddings [][]float32
+	Provider   string
+	Model      string
+	Usage      Usage // PromptTokens is the number of input tokens; there are no completion tokens
+	Meta       CallMeta
+}
+
+// Embedder is implemented by providers that can embed text. Like Provider, it
+// does not retry or fall back: the router owns that policy.
+type Embedder interface {
+	Name() string
+	Embed(ctx context.Context, req EmbedRequest) (*EmbedResponse, error)
+}

@@ -45,9 +45,11 @@ type BreakerConfig struct {
 
 type Config struct {
 	Aliases map[string][]Target
-	Retry   RetryPolicy
-	Breaker BreakerConfig
-	Ledger  llm.Ledger // optional
+	// Embeddings maps an embedding alias ("embed") to its provider chain.
+	Embeddings map[string]EmbedChain
+	Retry      RetryPolicy
+	Breaker    BreakerConfig
+	Ledger     llm.Ledger // optional
 	// Cache, when set, serves repeated temperature-0 non-streaming requests
 	// without calling a provider. Streaming requests are never cached.
 	Cache Cache
@@ -173,8 +175,8 @@ func (namedProvider) ChatStream(context.Context, llm.ChatRequest) iter.Seq2[llm.
 	return func(yield func(llm.Delta, error) bool) { yield(llm.Delta{}, errors.New("not callable")) }
 }
 
-func newRequestID(req llm.ChatRequest) string {
-	if id := req.Metadata["request_id"]; id != "" {
+func newRequestID(md map[string]string) string {
+	if id := md["request_id"]; id != "" {
 		return id
 	}
 	var b [8]byte
@@ -224,11 +226,11 @@ func (r *Router) judge(ctx context.Context, b *breaker, err error, attempt int) 
 	return retrySame, d/2 + time.Duration(r.cfg.Rand()*float64(d/2))
 }
 
-func (r *Router) record(st *callState, t *Target, req llm.ChatRequest, stream bool, idx int, usage llm.Usage, meta llm.CallMeta, finish string, err error) Info {
+func (r *Router) record(st *callState, t *Target, md map[string]string, stream bool, idx int, usage llm.Usage, meta llm.CallMeta, finish string, err error) Info {
 	info := Info{RequestID: st.reqID, Alias: st.alias, Attempts: st.attempts, FallbackUsed: idx > 0, Cached: st.cached,
 		LatencyMS: r.cfg.Now().Sub(st.start).Milliseconds()}
-	rec := llm.UsageRecord{TS: st.start.UTC(), RequestID: st.reqID, TraceID: req.Metadata["trace_id"],
-		Caller: req.Metadata["caller"], Purpose: req.Metadata["purpose"], ModelAlias: st.alias,
+	rec := llm.UsageRecord{TS: st.start.UTC(), RequestID: st.reqID, TraceID: md["trace_id"],
+		Caller: md["caller"], Purpose: md["purpose"], ModelAlias: st.alias,
 		Stream: stream, Cached: st.cached, Attempts: st.attempts, FallbackUsed: idx > 0, FinishReason: finish,
 		LatencyMS: info.LatencyMS, Usage: usage, Meta: meta}
 	if t != nil {
@@ -290,7 +292,7 @@ func (r *Router) Chat(ctx context.Context, req llm.ChatRequest) (*Result, error)
 	if !ok || len(chain) == 0 {
 		return nil, fmt.Errorf("%w: %q", ErrUnknownAlias, req.Model)
 	}
-	st := &callState{reqID: newRequestID(req), alias: req.Model, start: r.cfg.Now()}
+	st := &callState{reqID: newRequestID(req.Metadata), alias: req.Model, start: r.cfg.Now()}
 	useCache := r.cfg.Cache != nil && cache.Cacheable(req)
 	var ckey string
 	if useCache {
@@ -302,7 +304,7 @@ func (r *Router) Chat(ctx context.Context, req llm.ChatRequest) (*Result, error)
 			st.cached = true
 			hit.Usage.CostUSD = 0
 			t := Target{Provider: namedProvider(hit.Provider), Model: hit.Model}
-			info := r.record(st, &t, req, false, 0, llm.Usage{}, llm.CallMeta{}, hit.FinishReason, nil)
+			info := r.record(st, &t, req.Metadata, false, 0, llm.Usage{}, llm.CallMeta{}, hit.FinishReason, nil)
 			return &Result{ChatResponse: hit, Info: info}, nil
 		}
 	}
@@ -324,7 +326,7 @@ func (r *Router) Chat(ctx context.Context, req llm.ChatRequest) (*Result, error)
 					r.cfg.Cache.Set(ckey, resp)
 				}
 				resp.Usage.CostUSD = t.Price.Cost(resp.Usage)
-				info := r.record(st, &t, req, false, idx, resp.Usage, resp.Meta, resp.FinishReason, nil)
+				info := r.record(st, &t, req.Metadata, false, idx, resp.Usage, resp.Meta, resp.FinishReason, nil)
 				return &Result{ChatResponse: resp, Info: info}, nil
 			}
 			st.lastErr = err
@@ -335,7 +337,7 @@ func (r *Router) Chat(ctx context.Context, req llm.ChatRequest) (*Result, error)
 			v, wait := r.judge(ctx, b, err, attempt)
 			if v == fatal {
 				e := fatalErr(ctx, err)
-				r.record(st, &t, req, false, idx, llm.Usage{}, st.lastMeta, "", e)
+				r.record(st, &t, req.Metadata, false, idx, llm.Usage{}, st.lastMeta, "", e)
 				return nil, e
 			}
 			if v == nextTarget {
@@ -343,13 +345,13 @@ func (r *Router) Chat(ctx context.Context, req llm.ChatRequest) (*Result, error)
 			}
 			if serr := r.cfg.Sleep(ctx, wait); serr != nil {
 				b.release()
-				r.record(st, &t, req, false, idx, llm.Usage{}, st.lastMeta, "", serr)
+				r.record(st, &t, req.Metadata, false, idx, llm.Usage{}, st.lastMeta, "", serr)
 				return nil, serr
 			}
 		}
 	}
 	err := wrapErr(llm.ErrAllProvidersFailed, st.lastErr)
-	r.record(st, nil, req, false, len(chain)-1, llm.Usage{}, st.lastMeta, "", err)
+	r.record(st, nil, req.Metadata, false, len(chain)-1, llm.Usage{}, st.lastMeta, "", err)
 	return nil, err
 }
 
@@ -368,7 +370,7 @@ func (r *Router) ChatStream(ctx context.Context, req llm.ChatRequest) (iter.Seq2
 			yield(llm.Delta{}, fmt.Errorf("%w: %q", ErrUnknownAlias, req.Model))
 			return
 		}
-		st := &callState{reqID: newRequestID(req), alias: req.Model, start: r.cfg.Now()}
+		st := &callState{reqID: newRequestID(req.Metadata), alias: req.Model, start: r.cfg.Now()}
 		for idx := range chain {
 			t := chain[idx]
 			b := r.breakerFor(t)
@@ -402,7 +404,7 @@ func (r *Router) ChatStream(ctx context.Context, req llm.ChatRequest) (iter.Seq2
 							m = *d.Meta
 						}
 						b.success()
-						*info = r.record(st, &t, req, true, idx, u, m, d.FinishReason, nil)
+						*info = r.record(st, &t, req.Metadata, true, idx, u, m, d.FinishReason, nil)
 						recorded = true
 					}
 					if !yield(d, nil) {
@@ -413,7 +415,7 @@ func (r *Router) ChatStream(ctx context.Context, req llm.ChatRequest) (iter.Seq2
 				if streamErr == nil {
 					b.success()
 					if !recorded { // provider ended without a final delta
-						*info = r.record(st, &t, req, true, idx, llm.Usage{}, llm.CallMeta{}, "", nil)
+						*info = r.record(st, &t, req.Metadata, true, idx, llm.Usage{}, llm.CallMeta{}, "", nil)
 					}
 					return
 				}
@@ -424,14 +426,14 @@ func (r *Router) ChatStream(ctx context.Context, req llm.ChatRequest) (iter.Seq2
 				}
 				if started { // committed: no fallback after the first token
 					b.failure(r.cfg.Now())
-					*info = r.record(st, &t, req, true, idx, llm.Usage{}, st.lastMeta, "", streamErr)
+					*info = r.record(st, &t, req.Metadata, true, idx, llm.Usage{}, st.lastMeta, "", streamErr)
 					yield(llm.Delta{}, streamErr)
 					return
 				}
 				v, wait := r.judge(ctx, b, streamErr, attempt)
 				if v == fatal {
 					e := fatalErr(ctx, streamErr)
-					*info = r.record(st, &t, req, true, idx, llm.Usage{}, st.lastMeta, "", e)
+					*info = r.record(st, &t, req.Metadata, true, idx, llm.Usage{}, st.lastMeta, "", e)
 					yield(llm.Delta{}, e)
 					return
 				}
@@ -440,14 +442,14 @@ func (r *Router) ChatStream(ctx context.Context, req llm.ChatRequest) (iter.Seq2
 				}
 				if serr := r.cfg.Sleep(ctx, wait); serr != nil {
 					b.release()
-					*info = r.record(st, &t, req, true, idx, llm.Usage{}, st.lastMeta, "", serr)
+					*info = r.record(st, &t, req.Metadata, true, idx, llm.Usage{}, st.lastMeta, "", serr)
 					yield(llm.Delta{}, serr)
 					return
 				}
 			}
 		}
 		err := wrapErr(llm.ErrAllProvidersFailed, st.lastErr)
-		*info = r.record(st, nil, req, true, len(chain)-1, llm.Usage{}, st.lastMeta, "", err)
+		*info = r.record(st, nil, req.Metadata, true, len(chain)-1, llm.Usage{}, st.lastMeta, "", err)
 		yield(llm.Delta{}, err)
 	}
 	return seq, info
