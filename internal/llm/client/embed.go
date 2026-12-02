@@ -158,6 +158,10 @@ func (c *Client) EmbedAll(ctx context.Context, req EmbedRequest, batchSize int) 
 		if err != nil {
 			return nil, fmt.Errorf("embedding inputs %d-%d: %w", start, end-1, err)
 		}
+		if out.Model != "" && got.Model != out.Model {
+			// A fallback to another model mid-run would mix incomparable vectors.
+			return nil, fmt.Errorf("embedding model changed between batches (%q, then %q): refusing to mix vectors from different models", out.Model, got.Model)
+		}
 		out.Vectors = append(out.Vectors, got.Vectors...)
 		out.Model, out.Gateway = got.Model, got.Gateway
 		out.Usage.PromptTokens += got.Usage.PromptTokens

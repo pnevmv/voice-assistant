@@ -15,3 +15,4 @@ Short, numbered, immutable once accepted (supersede instead of editing). Format:
 | [0009](0009-voice-transport.md) | Voice transport: SSE with base64 audio; batch STT first | Accepted |
 | [0010](0010-ingestion-design.md) | Ingestion: DB as the interface, versioned documents, crawl scope, robots, translations, manual fallback | Accepted (amended) |
 | [0011](0011-indexer-leases.md) | Indexer work claiming with leases | Accepted |
+| [0012](0012-hand-written-metrics.md) | Hand-written Prometheus text metrics for the gateway (instead of client_golang) | Accepted |

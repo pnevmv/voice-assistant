@@ -16,7 +16,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,6 +33,7 @@ import (
 	"unipd-voice-assistant/internal/llm/gwconfig"
 	"unipd-voice-assistant/internal/llm/openai"
 	"unipd-voice-assistant/internal/llm/router"
+	"unipd-voice-assistant/internal/platform"
 )
 
 func main() {
@@ -58,7 +58,7 @@ func run() error {
 	breakPrimary := flag.Bool("break-primary", false, "route through the router with a deliberately invalid-key primary, to demonstrate fallback")
 	flag.Parse()
 
-	if err := loadEnv(*envFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := platform.LoadDotEnv(*envFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if *gatewayURL != "" && *embedTexts != "" {
@@ -314,35 +314,4 @@ func runRouted(cfg openai.Config, model string, price llm.Price, ledger llm.Ledg
 func envFloat(k string) float64 {
 	v, _ := strconv.ParseFloat(os.Getenv(k), 64)
 	return v
-}
-
-// loadEnv reads KEY=VALUE lines without overriding variables already set.
-// Values are never printed.
-func loadEnv(path string) error {
-	f, err := os.Open(path) //nolint:gosec // path is a CLI flag chosen by the operator
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		k = strings.TrimSpace(strings.TrimPrefix(k, "export "))
-		v = strings.TrimSpace(v)
-		if i := strings.Index(v, " #"); i >= 0 {
-			v = strings.TrimSpace(v[:i])
-		}
-		v = strings.Trim(v, `"'`)
-		if _, set := os.LookupEnv(k); !set && v != "" {
-			_ = os.Setenv(k, v)
-		}
-	}
-	return sc.Err()
 }

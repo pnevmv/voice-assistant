@@ -215,3 +215,18 @@ func TestEmbeddingAliasWithoutBaseURLIsAnError(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestEmbeddingChainMustUseOneModel(t *testing.T) {
+	const providers = "providers: [{name: o1, kind: ollama, base_url: 'http://a'}, {name: o2, kind: ollama, base_url: 'http://b'}]\n"
+	_, err := gwconfig.Parse([]byte(providers + "models: {embed: {type: embedding, dimensions: 1024, chain: [{provider: o1, model: bge-m3}, {provider: o2, model: nomic-embed-text}]}}"))
+	if err == nil || !strings.Contains(err.Error(), "same model") || !strings.Contains(err.Error(), `"bge-m3"`) || !strings.Contains(err.Error(), `"nomic-embed-text"`) {
+		t.Errorf("mixed models must be rejected, naming both: %v", err)
+	}
+	if _, err := gwconfig.Parse([]byte(providers + "models: {embed: {type: embedding, dimensions: 1024, chain: [{provider: o1, model: bge-m3}, {provider: o2, model: bge-m3}]}}")); err != nil {
+		t.Errorf("the same model on two providers is fine: %v", err)
+	}
+	// Chat aliases may mix models freely (fallback to a different model is normal there).
+	if _, err := gwconfig.Parse([]byte("providers: [{name: a, kind: azure_openai, base_url: 'http://x', api_key_env: K}, {name: b, kind: openai_compatible, base_url: 'http://y', api_key_env: K}]\nmodels: {smart: {chain: [{provider: a, model: m1}, {provider: b, model: m2}]}}")); err != nil {
+		t.Errorf("chat chains may mix models: %v", err)
+	}
+}

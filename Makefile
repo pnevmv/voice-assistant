@@ -16,7 +16,7 @@ DATABASE_URL ?= postgres://unipd:unipd@localhost:5432/unipd?sslmode=disable
 
 .PHONY: help
 help: ## Show targets
-	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-16s %s\n",$$1,$$2}'
+	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-16s %s\n",$$1,$$2}'
 
 .PHONY: build test lint fmt tidy
 build: ## Build all services into ./bin
@@ -29,6 +29,15 @@ fmt: ## Format code
 	golangci-lint fmt ./...
 tidy: ## go mod tidy
 	go mod tidy
+
+.PHONY: ollama-pull ollama-docker usage-backfill
+ollama-pull: ## Pull the embedding model into a NATIVE Ollama (macOS: brew install ollama; brew services start ollama)
+	ollama pull bge-m3
+ollama-docker: ## Linux/CI: run Ollama in Docker (compose profile local-llm) and pull bge-m3
+	docker compose --profile local-llm up -d --wait ollama
+	docker compose --profile local-llm exec -T ollama ollama pull bge-m3
+usage-backfill: ## Import usage-log lines missing from llm_usage (ARGS="-dry-run" to preview)
+	go run ./cmd/usagebackfill $(ARGS)
 
 .PHONY: up down db-reset migrate migrate-reset migrate-down migrate-status sqlc sqlc-check
 up: ## Start Postgres (+pgvector)

@@ -163,6 +163,22 @@ func (f *File) Validate() error {
 		if len(m.Chain) == 0 {
 			add("models.%s: empty chain", a)
 		}
+		if m.Type == TypeEmbedding {
+			// Vectors from different models are not comparable, and chunks store a
+			// single embedding_model: a fallback to another model would silently
+			// poison the index. Every provider of the alias must declare the same one.
+			seen := map[string]bool{}
+			var models []string
+			for _, t := range m.Chain {
+				if t.Model != "" && !seen[t.Model] {
+					seen[t.Model] = true
+					models = append(models, fmt.Sprintf("%q", t.Model))
+				}
+			}
+			if len(models) > 1 {
+				add("models.%s: all providers of an embedding alias must use the same model, found %s", a, strings.Join(models, ", "))
+			}
+		}
 		for i, t := range m.Chain {
 			if !known[t.Provider] {
 				add("models.%s.chain[%d]: unknown provider %q", a, i, t.Provider)

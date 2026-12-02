@@ -597,3 +597,21 @@ func TestEmbedUnknownAliasAndBadRequest(t *testing.T) {
 		t.Errorf("model-not-found: %v", err)
 	}
 }
+
+func TestEmbedAlwaysReportsTheModelThatProducedTheVectors(t *testing.T) {
+	reported := vecs(4, 1)
+	reported.Model = "bge-m3:latest"
+	silent := vecs(4, 1)
+	silent.Model = "" // a provider that does not say which model it used
+	for name, tc := range map[string]struct {
+		resp *llm.EmbedResponse
+		want string
+	}{"provider-reported name wins": {reported, "bge-m3:latest"}, "empty falls back to the configured model": {silent, "bge-m3"}} {
+		p := &fakeEmb{name: "ollama", steps: []embStep{{resp: tc.resp}}}
+		h := embHarness(router.EmbedChain{Targets: []router.EmbedTarget{{Embedder: p, Model: "bge-m3"}}, Dimensions: 4}, nil)
+		res, err := h.r.Embed(context.Background(), embReq())
+		if err != nil || res.Model != tc.want {
+			t.Errorf("%s: model = %q (err %v), want %q", name, res.Model, err, tc.want)
+		}
+	}
+}

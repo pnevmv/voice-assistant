@@ -10,10 +10,14 @@ providers:
     api_key_env: AZURE_OPENAI_API_KEY
     omit_temperature: true
     timeout: 60s
-  - name: ollama                     # local embeddings: `docker compose --profile local-llm up -d ollama`
-    kind: ollama                     # then `docker compose --profile local-llm exec ollama ollama pull bge-m3`
+  - name: ollama
+    kind: ollama
+    # Embeddings. On macOS use the NATIVE Ollama app (it uses the GPU through Metal; Docker
+    # on a Mac runs on CPU only): `brew install ollama`, `brew services start ollama`, then
+    # `make ollama-pull`. On Linux and in CI use the compose profile: `make ollama-docker`.
+    # Both listen on 127.0.0.1:11434, so this URL is the same; run only one of them.
     base_url: http://localhost:11434
-    base_url_env: OLLAMA_BASE_URL
+    base_url_env: OLLAMA_BASE_URL    # overrides base_url when set
     timeout: 120s                    # the first call after idle loads the model (a few seconds)
 
 models:

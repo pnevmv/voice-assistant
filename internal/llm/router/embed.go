@@ -61,6 +61,9 @@ func (r *Router) Embed(ctx context.Context, req llm.EmbedRequest) (*EmbedResult,
 			}
 			if err == nil {
 				b.success()
+				if resp.Model == "" { // the indexer stores this in chunks.embedding_model: never empty
+					resp.Model = t.Model
+				}
 				resp.Usage.CostUSD = t.Price.Cost(resp.Usage)
 				info := r.record(st, &asTarget, req.Metadata, false, idx, resp.Usage, resp.Meta, "", nil)
 				return &EmbedResult{EmbedResponse: resp, Info: info}, nil

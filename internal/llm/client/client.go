@@ -124,11 +124,11 @@ func New(baseURL string, opts ...Option) *Client {
 	return c
 }
 
-// NewFromEnv builds a client for GATEWAY_URL (default http://localhost:8081).
+// NewFromEnv builds a client for GATEWAY_URL (default http://127.0.0.1:8081).
 func NewFromEnv(caller string, opts ...Option) *Client {
 	url := os.Getenv("GATEWAY_URL")
 	if url == "" {
-		url = "http://localhost:8081"
+		url = "http://127.0.0.1:8081"
 	}
 	return New(url, append([]Option{WithCaller(caller)}, opts...)...)
 }

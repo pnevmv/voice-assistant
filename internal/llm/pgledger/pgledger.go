@@ -226,11 +226,18 @@ const insertSQL = `INSERT INTO llm_usage (
 func (l *Ledger) insert(ctx context.Context, batch []llm.UsageRecord) error {
 	ctx, cancel := context.WithTimeout(ctx, l.cfg.WriteTimeout)
 	defer cancel()
+	return InsertAtomic(ctx, l.db, batch)
+}
+
+// InsertAtomic stores the records in one round trip. A pgx batch runs as a
+// single implicit transaction: if any row is rejected nothing is stored, so a
+// caller may retry the whole batch without creating duplicates.
+func InsertAtomic(ctx context.Context, db Batcher, batch []llm.UsageRecord) error {
 	b := &pgx.Batch{}
 	for _, r := range batch {
 		b.Queue(insertSQL, args(r)...)
 	}
-	br := l.db.SendBatch(ctx, b)
+	br := db.SendBatch(ctx, b)
 	var first error
 	for range batch {
 		if _, err := br.Exec(); err != nil && first == nil {

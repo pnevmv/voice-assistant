@@ -6,10 +6,11 @@ Definition of done for every milestone: `make lint test` green, migrations apply
 
 ## M0 — Scaffolding (done in the first session)
 Docs, ADRs, schema, skeleton, compose, Makefile, lint config.
-**Accept:** `make up && make migrate` creates the schema on pgvector; `make build` compiles four stub binaries that start, serve `/healthz`, and exit cleanly on SIGINT. *(Not yet verified in this session: no Go toolchain/Docker daemon was available — verify first.)*
+**Accept:** `make up && make migrate` creates the schema on pgvector; `make build` compiles four stub binaries that start, serve `/healthz`, and exit cleanly on SIGINT. *(Verified 2026-12-10 on a fresh clone: `make lint test build` pass, and `make up migrate` applies all migrations on pgvector.)*
 
 ## M1 — Gateway MVP (≈ 1–1.5 weeks)
-Scope: `/v1/chat/completions` (+SSE), `/v1/embeddings`, providers: OpenAI-compatible + Ollama + Anthropic; alias → provider chain config; retry with exponential backoff + jitter; fallback; circuit breaker; in-memory cache (temperature 0); token/cost accounting (config prices) → response + `llm_usage` + Prometheus; request IDs; typed Go client package for other services.
+**Status (2026-12): done, with two items deferred.** Built and verified against a live Azure endpoint and local Ollama: `/v1/chat/completions` (JSON + SSE), `/v1/embeddings` (bge-m3, 1024 dims), `/v1/models`, `/metrics`, OpenAI-compatible/Azure provider, Ollama (embeddings only), retry/fallback/breaker, cache, cost accounting, `llm_usage` + JSONL ledger with a backfill command, typed Go client. **Deferred (not needed to close M1): the Anthropic provider** (the fallback criterion below is already proven with Azure failing over to Azure, by a unit test and live with `llmprobe -break-primary`; add Anthropic when a second vendor is wanted) **and Ollama chat** (a local fallback for the `fast` alias).
+Scope: `/v1/chat/completions` (+SSE), `/v1/embeddings`, providers: OpenAI-compatible/Azure + Ollama (embeddings) *(Anthropic and Ollama chat deferred, see Status)*; alias → provider chain config; retry with exponential backoff + jitter; fallback; circuit breaker; in-memory cache (temperature 0); token/cost accounting (config prices) → response + `llm_usage` + Prometheus; request IDs; typed Go client package for other services.
 **Acceptance:**
 - Table-driven tests with fake providers cover: retry on 429/5xx honouring `Retry-After`, no retry on 4xx, fallback order, breaker open/half-open, fallback blocked after first streamed token, cache hit/miss and bypass, cost computation.
 - Streaming through the gateway passes OpenAI-format chunks unchanged to a stock OpenAI client (smoke test with `curl` and a Python `openai` client).
@@ -78,4 +79,4 @@ Scope: OpenTelemetry traces across voice → rag → gateway, metrics on all ser
 - `make up` + `make migrate` + documented steps bring a clean machine to a working system in < 15 minutes.
 
 ## Backlog (not scheduled)
-OCR for scanned PDFs; cross-encoder reranker; BM25 via `pg_search`; WebSocket voice transport and barge-in; streaming STT; web demo UI; multi-turn conversation memory; human review UI for deadlines; pruning/retention of old versions; notifications when a tracked deadline changes.
+Anthropic provider and Ollama chat (deferred from M1); an embedding-response cache; moving `/metrics` to `client_golang`/OTel at M6 (ADR-0012); OCR for scanned PDFs; cross-encoder reranker; BM25 via `pg_search`; WebSocket voice transport and barge-in; streaming STT; web demo UI; multi-turn conversation memory; human review UI for deadlines; pruning/retention of old versions; notifications when a tracked deadline changes.

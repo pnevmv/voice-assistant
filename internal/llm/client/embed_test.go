@@ -185,3 +185,31 @@ func TestEmbedAgainstRealGateway(t *testing.T) {
 		t.Errorf("3 batches must give 3 ledger rows with caller/purpose: %+v", rec.recs)
 	}
 }
+
+func TestEmbedAllRefusesToMixModels(t *testing.T) {
+	call := 0
+	srv, _ := server(t, func(w http.ResponseWriter, _ *http.Request, c *captured) {
+		call++
+		model := "bge-m3"
+		if call == 2 {
+			model = "some-other-model" // e.g. a fallback provider answered the second batch
+		}
+		in := c.body["input"].([]any)
+		var data []string
+		for i := range in {
+			data = append(data, fmt.Sprintf(`{"index":%d,"embedding":%q}`, i, b64([]float32{1})))
+		}
+		_, _ = fmt.Fprintf(w, `{"data":[%s],"model":%q,"usage":{}}`, strings.Join(data, ","), model)
+	})
+	inputs := make([]string, 6)
+	for i := range inputs {
+		inputs[i] = "x"
+	}
+	_, err := client.New(srv.URL).EmbedAll(context.Background(), client.EmbedRequest{Model: "embed", Input: inputs}, 2)
+	if err == nil || !strings.Contains(err.Error(), "refusing to mix") || !strings.Contains(err.Error(), "bge-m3") {
+		t.Errorf("err = %v", err)
+	}
+	if call != 2 {
+		t.Errorf("must stop at the first mismatching batch, made %d calls", call)
+	}
+}
