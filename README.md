@@ -18,7 +18,7 @@ Docs: [Architecture](docs/ARCHITECTURE.md) · [Data model](docs/DATA_MODEL.md) �
 
 ## Prerequisites
 
-Go 1.26+, Docker (with Compose), `make`. Optional: `golangci-lint` v2 (`make lint`). `goose` runs via `go run` at a pinned version; install the `sqlc` binary (`brew install sqlc`, tested with 1.31.1). For PDF parsing (M2): poppler (`brew install poppler`).
+Go 1.26+, Docker (with Compose), `make`. Optional: `golangci-lint` v2 (`make lint`). `goose` runs via `go run` at a pinned version; install the `sqlc` binary (`brew install sqlc`, tested with 1.31.1). For PDF parsing (M2): poppler (`brew install poppler`; the policy was tuned with 26.11.0).
 
 **Embeddings need Ollama with `bge-m3`** (1024 dimensions, about 1.2 GB):
 - **macOS: use the native Ollama app**, which runs on the GPU through Metal (Docker on a Mac is CPU only): `brew install ollama`, `brew services start ollama`, `make ollama-pull`.
@@ -110,6 +110,8 @@ internal/platform/        config, logging, HTTP lifecycle (shared)
 internal/llm/             the gateway: providers (openai, ollama), router, cache, config, HTTP server, Go client, usage ledgers
 internal/embed|speech|store|ingest|deadlines|rag/   interfaces & types (STT, TTS, VectorStore, …)
 cmd/llmprobe, cmd/usagebackfill   debugging and ledger-repair commands
+cmd/pdfcompare                    reproduces the PDF text-extraction comparison (docs/eval/PDF_TEXT_EXTRACTION.md)
+internal/ingest/pdftext           pdftotext wrapper and the per-page extraction policy (M2)
 migrations/               goose SQL migrations
 config/                   non-secret service config
 docs/                     architecture, ADRs, data model, roadmap, eval docs

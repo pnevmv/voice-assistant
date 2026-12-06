@@ -1,0 +1,37 @@
+[
+  {
+    "doc": "bando-2026-27",
+    "title": "Bando borse di studio regionali 2026/27 (Italian), page 2 RIEPILOGO SCADENZE",
+    "rows": [
+      {"key": "rda_uniweb", "quote": "Fai la Richiesta di Agevolazioni su Uniweb entro il 30 settembre 2026", "ends_on": "2026-09-30", "keywords": ["Richiesta di Agevolazioni (RdA)"]},
+      {"key": "dsu_isee", "quote": "Compila la DSU e richiedi l'ISEE entro il 30 settembre 2026", "ends_on": "2026-09-30", "keywords": ["rilascio dell'ISEE"]},
+      {"key": "first_instalment", "quote": "Paga la 1° rata (anche se è di 16 euro) entro il 30 settembre 2026", "ends_on": "2026-09-30", "keywords": ["prima rata della contribuzione"]},
+      {"key": "graduatorie_provvisorie", "quote": "PROVVISORIE 15 ottobre 2026", "ends_on": "2026-10-15", "keywords": ["GRADUATORIE PROVVISORIE"]},
+      {"key": "graduatorie_definitive", "quote": "DEFINITIVE 25 novembre 2026", "ends_on": "2026-11-25", "keywords": ["GRADUATORIE DEFINITIVE"]},
+      {"key": "graduatoria_aggiuntiva", "quote": "AGGIUNTIVE e SCORRIMENTI entro marzo 2027", "ends_on": "", "approx_month": "2027-03", "keywords": ["GRADUATORIA AGGIUNTIVA"]}
+    ]
+  },
+  {
+    "doc": "bando-2025-26",
+    "title": "Bando borse di studio regionali 2025/26 (Italian, archived), page 2 RIEPILOGO SCADENZE",
+    "rows": [
+      {"key": "rda_uniweb", "quote": "Fai la Richiesta di Agevolazioni su Uniweb entro il 30 settembre 2025", "ends_on": "2025-09-30", "keywords": ["Richiesta di Agevolazioni (RdA)"]},
+      {"key": "dsu_isee", "quote": "Compila la DSU e richiedi l'ISEE entro il 30 settembre 2025", "ends_on": "2025-09-30", "keywords": ["rilascio dell'ISEE"]},
+      {"key": "first_instalment", "quote": "Paga la 1° rata (anche se è di 16 euro) entro il 30 settembre 2025", "ends_on": "2025-09-30", "keywords": ["prima rata della contribuzione"]},
+      {"key": "graduatorie_provvisorie", "quote": "PROVVISORIE 15 ottobre 2025", "ends_on": "2025-10-15", "keywords": ["GRADUATORIE PROVVISORIE"]},
+      {"key": "graduatorie_definitive", "quote": "DEFINITIVE 18 novembre 2025", "ends_on": "2025-11-18", "keywords": ["GRADUATORIE DEFINITIVE"]},
+      {"key": "graduatoria_aggiuntiva", "quote": "AGGIUNTIVE e SCORRIMENTI marzo 2026", "ends_on": "", "approx_month": "2026-03", "keywords": ["GRADUATORIA AGGIUNTIVA"]}
+    ]
+  },
+  {
+    "doc": "contribuzione-2026-27",
+    "title": "Bando contribuzione studentesca ed esoneri 2026/27, page 2 RIEPILOGO SCADENZE",
+    "rows": [
+      {"key": "rata_1", "quote": "1° rata 30 settembre 2026", "ends_on": "2026-09-30"},
+      {"key": "rata_2", "quote": "2° rata 15 febbraio 2027", "ends_on": "2027-02-15"},
+      {"key": "rata_3", "quote": "3° rata 15 maggio 2027", "ends_on": "2027-05-15"},
+      {"key": "agevolazioni_uniweb", "quote": "Fai la richiesta di agevolazioni su Uniweb entro il 30 novembre 2026", "ends_on": "2026-11-30"},
+      {"key": "borsa_regionale_footnote", "quote": "Se richiedi la borsa di studio regionale, la scadenza è il 30 settembre 2026.", "ends_on": "2026-09-30"}
+    ]
+  }
+]
