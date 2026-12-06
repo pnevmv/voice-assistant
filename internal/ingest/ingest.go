@@ -33,10 +33,18 @@ type FetchResult struct {
 	XRobotsTag  string
 	FetchedAt   time.Time
 	NotModified bool
+	// RetryAfter is the server's Retry-After on a 429 or 503 (zero if absent). The
+	// fetcher already delays further requests to that host; callers use it to
+	// schedule the retry of this URL.
+	RetryAfter time.Duration
 }
 
 // Fetcher enforces robots.txt, per-host rate limits and conditional requests.
 // It returns ErrBlockedByRobots instead of fetching disallowed URLs.
+//
+// A response with any HTTP status is returned as a FetchResult with Status set
+// (404, 429, 500, ...) and a nil Body unless the status is 2xx; only transport
+// failures and policy refusals are errors. Callers must check Status.
 type Fetcher interface {
 	Fetch(ctx context.Context, url string, prev *Validators) (*FetchResult, error)
 }

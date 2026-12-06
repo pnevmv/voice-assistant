@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/temoto/robotstxt"
 )
@@ -62,4 +63,14 @@ func (r *Robots) Allowed(userAgent, path string) bool {
 		return r != nil
 	}
 	return r.data.TestAgent(path, userAgent)
+}
+
+// CrawlDelay returns the Crawl-delay the file asks of userAgent (the product
+// token), or 0. It is not part of RFC 9309 but widely published, and honouring it
+// costs nothing.
+func (r *Robots) CrawlDelay(userAgent string) time.Duration {
+	if r == nil || r.data == nil {
+		return 0
+	}
+	return r.data.FindGroup(userAgent).CrawlDelay
 }

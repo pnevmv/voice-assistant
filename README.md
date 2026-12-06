@@ -112,6 +112,8 @@ internal/embed|speech|store|ingest|deadlines|rag/   interfaces & types (STT, TTS
 cmd/llmprobe, cmd/usagebackfill   debugging and ledger-repair commands
 cmd/pdfcompare                    reproduces the PDF text-extraction comparison (docs/eval/PDF_TEXT_EXTRACTION.md)
 internal/ingest/pdftext           pdftotext wrapper and the per-page extraction policy (M2)
+internal/ingest/fetch             polite HTTP fetcher: allowlist, robots.txt, rate limit, conditional GET (M2)
+cmd/fetchprobe                    try the fetcher on real URLs (`go run ./cmd/fetchprobe <url>`; needs CRAWLER_CONTACT in .env)
 migrations/               goose SQL migrations
 config/                   non-secret service config
 docs/                     architecture, ADRs, data model, roadmap, eval docs

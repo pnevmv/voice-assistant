@@ -75,3 +75,24 @@ func TestLibraryStatusMappingCharacterisation(t *testing.T) {
 		t.Errorf("library: status 503 should disallow all (err=%v)", err)
 	}
 }
+
+func TestCrawlDelay(t *testing.T) {
+	const ua = "UniPDAssistantBot"
+	r, err := RobotsFromResponse(200, []byte("User-agent: *\nCrawl-delay: 2\n\nUser-agent: UniPDAssistantBot\nCrawl-delay: 7\n"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.CrawlDelay(ua); got.Seconds() != 7 {
+		t.Errorf("a group naming our bot wins: %v", got)
+	}
+	if got := r.CrawlDelay("OtherBot"); got.Seconds() != 2 {
+		t.Errorf("the * group applies to others: %v", got)
+	}
+	if got := (&Robots{allowAll: true}).CrawlDelay(ua); got != 0 {
+		t.Errorf("no file, no delay: %v", got)
+	}
+	var nilRobots *Robots
+	if nilRobots.CrawlDelay(ua) != 0 {
+		t.Error("a nil policy has no delay")
+	}
+}

@@ -1,7 +1,8 @@
 # Crawler scope and seeds. No secrets. Facts below were verified manually on 2026-11-24
 # (see docs/adr/0010-ingestion-design.md).
-user_agent: "UniPDAssistantBot/0.1 (+contact: you@example.com)"   # product token = UniPDAssistantBot
-rate_per_host: 1s          # minimum delay between requests to one host
+# User-Agent is built from CRAWLER_USER_AGENT and CRAWLER_CONTACT in .env (fetch.ConfigFromEnv): "<name> (+contact: <contact>)".
+# The crawler refuses to start with a missing or placeholder contact. Product token for robots.txt = UniPDAssistantBot.
+rate_per_host: 1s          # minimum delay between requests to one host (env CRAWLER_RATE_PER_HOST; the fetcher refuses < 250ms)
 max_depth: 3               # link-following depth from HTML seeds (never from PDFs)
 
 hosts:
@@ -13,6 +14,9 @@ hosts:
     # (admissions, tasse, international students).
     allowed_path_prefixes:
       - /borse-studio-alloggi
+      # Observed 2026-12-10: /borse-studio-alloggi redirects here, and the fetcher follows
+      # redirects (the final URL becomes the canonical URL), so discovery must allow it.
+      - /servizi/supporto-studio/
   wwwassets.unipd.it:
     robots: honour         # robots.txt answers 403 => no restrictions (RFC 9309, 4xx); we still send our UA and rate-limit
     sitemaps: []
