@@ -1,38 +1,73 @@
-# Crawler scope and seeds. No secrets. Facts below were verified manually on 2026-11-24
-# (see docs/adr/0010-ingestion-design.md).
-# User-Agent is built from CRAWLER_USER_AGENT and CRAWLER_CONTACT in .env (fetch.ConfigFromEnv): "<name> (+contact: <contact>)".
-# The crawler refuses to start with a missing or placeholder contact. Product token for robots.txt = UniPDAssistantBot.
+# Crawler scope and seeds. No secrets. Parsed by discover.LoadConfig (unknown keys are errors).
+# Facts below were verified on 2026-11-24 and 2026-12-10 (docs/adr/0010-ingestion-design.md,
+# docs/adr/0014-url-discovery.md).
+#
+# User-Agent is built from CRAWLER_USER_AGENT and CRAWLER_CONTACT in .env (fetch.ConfigFromEnv):
+# "<name> (+contact: <contact>)". The crawler refuses to start with a missing or placeholder contact.
+# Product token for robots.txt = UniPDAssistantBot.
 rate_per_host: 1s          # minimum delay between requests to one host (env CRAWLER_RATE_PER_HOST; the fetcher refuses < 250ms)
 max_depth: 3               # link-following depth from HTML seeds (never from PDFs)
 
-hosts:
-  www.unipd.it:
-    robots: honour         # robots.txt: "User-Agent: * / Allow: /", Sitemap: https://www.unipd.it/sitemap.xml
-    sitemaps: ["https://www.unipd.it/sitemap.xml"]
-    # URL discovery = sitemap entries whose path starts with one of these, plus
-    # link-following from seed pages. TODO(M2): extend after reading the sitemap
-    # (admissions, tasse, international students).
-    allowed_path_prefixes:
-      - /borse-studio-alloggi
-      # Observed 2026-12-10: /borse-studio-alloggi redirects here, and the fetcher follows
-      # redirects (the final URL becomes the canonical URL), so discovery must allow it.
-      - /servizi/supporto-studio/
-  wwwassets.unipd.it:
-    robots: honour         # robots.txt answers 403 => no restrictions (RFC 9309, 4xx); we still send our UA and rate-limit
-    sitemaps: []
-    allowed_path_prefixes:
-      - /sites/default/files/
-    # Served with "x-robots-tag: noindex, nofollow": stored on the version; links are never taken from these files.
-    # PDFs are cached by CloudFront for a year (max-age=31536000) -> use conditional GET (ETag / Last-Modified).
+scope:
+  languages:
+    keep: [en]                          # /en/<slug> is the English twin of /<slug>; rules see the path WITHOUT the prefix
+    skip: [fr, es, pt, de, zh-hans]     # machine translations: about 80,000 of the 111,000 sitemap URLs
+  hosts:
+    www.unipd.it:
+      robots: honour       # robots.txt: "User-Agent: * / Allow: /"
+      sitemaps: ["https://www.unipd.it/sitemap.xml"]   # an index of 23 files, ~87 MB in total, no ETag; every URL has a lastmod
+      # The site's content pages are flat root-level slugs (/isee, /uniweb, /immatricolazioni, ...),
+      # not sections, so scope is a list of slug patterns, not path prefixes. Exclude wins over include.
+      exclude:
+        - '^/contatti'          # people directory, ~10,000 pages
+        - '^/(events|news|trasparenza|brevetti|unipadovainforma|node|ranking|sostieni|fondazionegini)(/|$)'
+        - '^/borse-studio-msca$'   # research fellowships, not for students
+        - '^/(requisiti-pensionistici|rimborso-spese-soggetti-esterni)$'   # staff pensions, payments to external parties
+      # Focus: admissions, fees, regional scholarship, housing, international students. Derived from the
+      # 2026-12-10 sitemap review and checked against the links of the 126 crawled pages (ADR-0014).
+      # A page that is not matched is simply not crawled. Candidate extensions, to be added ONLY after the
+      # M4 eval has a baseline: Erasmus mobility (~50 pages), course pages /corsi-di-laurea/* (208),
+      # master, PhD and specialisation-school admissions, disability services, research and staff pages.
+      include:
+        # admissions, enrolment, results, calendar
+        - '^/(studiare|iscriviti|iscriviti-[a-z-]+|iscriversi-[a-z-]+|orientarsi-iscriversi-[a-z-]+|immatricolazioni|preimmatricolazioni-immatricolazioni|iscrizioni-procedure|istruzioni-immatricolazione|rinnovo-iscrizione-anni-successivi|contemporanea-iscrizione|come-iscriversi-[a-z-]+|risultati-ammissione|graduatorie-ammissione|scorrimento-graduatorie-concorso|avvisi-ammissione-[a-z-]+|ammissioni-[a-z0-9-]+|requisit[a-z-]*|semestre-aperto-[a-z-]+|part-time|servizi-gestione-carriera|scadenze-calendario-accademico|segreterie-[a-z-]+)$'
+        # fees, exemptions, refunds, ISEE, payment, student portal
+        - '^/(contribuzione[a-z-]*|finanziamenti-contribuzione|archivio-bandi-contribuzione|esoneri-[a-z-]+|rimborso-[a-z-]+|pago-pa|isee|uniweb)$'
+        # scholarships, housing, canteen
+        - '^/(borse-studio-[a-z-]+|graduatorie-borse-studio-regionali|alloggi-studenti[a-z-]*|alloggi-esu-sussidi-straordinari|bando-sostegno-canone-locazione|ristorazione-studenti|padua-international-excellence-scholarship-programme)$'
+        # international students, foreign qualifications, residence permits, credit recognition
+        - '^/(ammissione-studenti-internazionali|accoglienza-studenti-internazionali|studiare-italiano-[a-z-]+|studiare-inglese-[a-z-]+|international-courses|riconoscimento-[a-z-]+|chiedere-riconoscimento|rinnovare-permesso-soggiorno-studenti|chiedere-conversione-permesso-soggiorno)$'
+        # entrance tests, access instructions, special enrolments
+        - '^/(istruzioniaccesso-[a-z-]+|tolc|prepararsi-prove-dingresso|accoglienza-prove-ingresso|semestre-aperto|prova-conoscenza-lingua-italiana|corsi-singoli|foundation-year|domanda-valutazione|corsi/iscriviti[a-z-]*)$'
+        # changes to the study career, and the offices that handle them
+        - '^/(cambi-corso|trasferirsi-altro-ateneo|interrompere-riprendere-studi|backoffice-carriere-studenti|ufficio-servizi-studenti|ufficio-carriere-studenti[a-z-]*)$'
+        # fees and financial support beyond the contribution bando
+        - '^/(incentivi-contributi|prestiti-per-merito|collaborazioni-studenti-200-ore|simulatore-calcolo-contributi)$'
+        # international students: residence permits, refugees
+        - '^/(soggiorni-superiori-90-giorni-studenti|accoglienza-rifugiati-rifugiate)$'
+        - '^/servizi/supporto-studio/borse-premi-studio/'
+    wwwassets.unipd.it:
+      robots: honour       # robots.txt answers 403 => no restrictions (RFC 9309, 4xx); we still send our UA and rate-limit
+      # Served with "x-robots-tag: noindex, nofollow": stored on the version; links are never taken from these files.
+      # PDFs are cached by CloudFront for a year (max-age=31536000) -> use conditional GET (ETag / Last-Modified).
+      include:
+        - '^/sites/default/files/'
 
 # Corrections are usually published as NEW files (suffixes _0, _1, ...), not replaced in place, so the
 # important signal is a new PDF link on a listing page, not a changed old PDF.
 recrawl:
+  sitemap: 168h            # weekly: ~87 MB in 23 files, no ETag; every URL has a lastmod (ADR-0014)
+  html_full: 168h          # every in-scope page, whatever its lastmod says: the backstop until the lastmod check passes
   html_listing: 24h        # landing/listing pages: find new files quickly
   pdf: 168h                # known PDFs: cheap conditional GET
 
 seeds:
-  - url: https://www.unipd.it/borse-studio-alloggi
+  # The scholarship hub. NOT in the sitemap (observed 2026-12-10), yet it links to every document that
+  # matters (bando IT/EN, DM 176, housing FAQs, distance table), so it must be a seed.
+  - url: https://www.unipd.it/borse-studio-regionali
+    kind: html
+    doc_type: page
+  - url: https://www.unipd.it/borse-studio-alloggi     # redirects to /servizi/supporto-studio/borse-premi-studio/... (observed 2026-12-10)
     kind: html
     doc_type: page
   - url: https://wwwassets.unipd.it/sites/default/files/2026-07/Bando%20Borse%20Studio%202026-27.pdf
