@@ -114,6 +114,10 @@ go run ./cmd/discover -diff data/snapshots/<old> data/snapshots/<new>    # exit 
 # Which of the PDFs linked from those pages would be ingested? (offline)
 go run ./cmd/discover -pdf-report data/snapshots/<date> [-pdf-list current_call|archived|form|other|low]
 
+# What do the first pages of those PDFs say? Type (call, notice, ...), year, language; how many are unknown?
+# Fetches the current-year calls once (polite fetcher) into data/pdfcache; -offline re-runs from the cache.
+go run ./cmd/pdfheadings -snapshot data/snapshots/<date> [-list call|notice|unknown|review|spaced|failed]
+
 # Try the fetcher on one URL, or compare pdftotext modes on a PDF
 go run ./cmd/fetchprobe <url>
 go run ./cmd/pdfcompare -pdf <file.pdf>
@@ -140,6 +144,7 @@ internal/ingest/discover          sitemap parser, canonical URLs, crawl scope, l
 internal/ingest/htmlmain          main-content extractor for HTML pages (text for hashing and chunking)
 internal/ingest/pdfscope          which linked PDFs are ingested: current-year calls and regional scholarship documents (ADR-0014)
 cmd/discover                      review the crawl scope (`-sitemap-dir <dir> -list 50`), take snapshots (`-live -snapshot <dir> -content`), compare them (`-diff old new`) and classify the linked PDFs offline (`-pdf-report <snapshot dir>`)
+cmd/pdfheadings                   detect the type and year of the linked calls from their first pages (fetches into data/pdfcache; `-offline` re-runs from the cache)
 cmd/fetchprobe                    try the fetcher on real URLs (`go run ./cmd/fetchprobe <url>`; needs CRAWLER_CONTACT in .env)
 migrations/               goose SQL migrations
 config/                   non-secret service config

@@ -41,6 +41,7 @@ const (
 type Heading struct {
 	Type         Kind     // call, rule, results, form, guide; KindUnknown if the heading is not recognised
 	Compact      string   // the heading with spaces and punctuation removed, for matching
+	Line         int      // position of the keyword line among the non-empty lines of the page (1 = first); a deep one is less trustworthy
 	LetterSpaced bool     // the heading is letter-spaced in the extracted text; its word breaks are lost
 	YearKind     YearKind // "" if the heading has no year
 	AcademicYear string   // "2026/27": stated for an academic call, or MAPPED from the calendar year
@@ -84,19 +85,18 @@ func Compact(s string) string {
 	return b.String()
 }
 
-// IsLetterSpaced reports whether a line looks letter-spaced: at least six words, a
-// third or more of them one or two letters long, upper case, and not a table-of-contents
-// line with dotted leaders.
+// IsLetterSpaced reports whether a line looks letter-spaced: an upper-case line (no
+// dotted leaders) with a run of at least three consecutive one-letter words
+// ("O P E R L"). Natural Italian and English never have such a run, whereas a rule
+// based on the share of short words fails: "PRIMO DEI CORSI DI LAUREA MAGISTRALE A
+// CICLO UNICO IN MEDICINA E" is a real title with a third of its words 1-2 letters long
+// (found on a real deadline extension, 2026-12-10).
 func IsLetterSpaced(line string) bool {
 	if strings.Contains(line, "....") {
 		return false
 	}
-	words := strings.Fields(line)
-	if len(words) < 6 {
-		return false
-	}
-	short, letters, upper := 0, 0, 0
-	for _, w := range words {
+	letters, upper, run, maxRun := 0, 0, 0, 0
+	for _, w := range strings.Fields(line) {
 		n := 0
 		for _, r := range w {
 			if unicode.IsLetter(r) {
@@ -107,11 +107,16 @@ func IsLetterSpaced(line string) bool {
 				}
 			}
 		}
-		if n > 0 && n <= 2 {
-			short++
-		}
+		switch {
+		case n == 1:
+			if run++; run > maxRun {
+				maxRun = run
+			}
+		case n > 1:
+			run = 0
+		} // a word with no letters (an apostrophe, a dash) neither extends nor breaks the run
 	}
-	return letters > 0 && float64(short)/float64(len(words)) >= 0.33 && float64(upper)/float64(letters) >= 0.9
+	return maxRun >= 3 && letters > 0 && float64(upper)/float64(letters) >= 0.9
 }
 
 // headingStarts maps the compact start of a heading to the kind of document.
@@ -119,32 +124,52 @@ var headingStarts = []struct {
 	prefix string
 	kind   Kind
 }{
-	{"bando", KindCall}, {"avviso", KindCall}, {"callfor", KindCall}, {"callforadmission", KindCall},
+	// calls: Italian "Bando di ammissione", "Avviso di ammissione", "Concorso per
+	// l'assegnazione delle borse"; English "Call for admission", "Call of admission",
+	// "Competition for the award of ...".
+	{"bando", KindCall}, {"avviso", KindCall}, {"concorso", KindCall},
+	{"callfor", KindCall}, {"callof", KindCall}, {"competitionfor", KindCall},
+	// notices and instructions: not calls, but they can carry dates.
+	{"istruzioni", KindNotice}, {"instructions", KindNotice}, {"conferma", KindNotice},
+	{"confirmation", KindNotice}, {"comunicazione", KindNotice},
+	{"proroga", KindNotice}, {"rettifica", KindNotice}, {"aggiornamento", KindNotice},
+	{"extensionof", KindNotice}, {"correction", KindNotice},
 	{"decreto", KindRule}, {"regolamento", KindRule}, {"circolare", KindRule},
 	{"graduatoria", KindResults}, {"modulo", KindForm},
 }
 
+// maxHeadingLine: a heading keyword must be among the first 12 non-empty lines of the
+// document. Measured on the 159 current-year calls of 2026-12-10: 153 sit in lines 1-8; the
+// deeper hits were body text, not headings ("(Bando pubblicato all'Albo..." at line 11 of a
+// deadline extension, a footnote at line 19 of a vacancy update), so deeper keyword lines
+// are not trusted and the type stays unknown. The value is tuned on this sample.
+const maxHeadingLine = 12
+
+// yearLookBack: how many non-empty lines above the keyword line are searched for the year.
+const yearLookBack = 8
+
 var tocOrArticle = regexp.MustCompile(`(?i)^\s*(art\.?\s*\d|premesse|indice|sommario)|\.{4,}`)
 
 // ReadHeading finds the heading in the text of the first page: the first line,
-// among the first 30 non-empty ones, whose compact form starts with a document-type
+// among the first 12 non-empty ones (maxHeadingLine), whose compact form starts with a document-type
 // word, plus the lines that follow it without a blank line (at most five; stopping
-// at a table-of-contents line or an article). The year is read from that block only.
+// at a table-of-contents line or an article). The year is read from that block and the
+// lines just above it only.
 func ReadHeading(firstPage string) Heading {
 	lines := strings.Split(strings.ReplaceAll(firstPage, "\f", "\n"), "\n")
 	h := Heading{Type: KindUnknown}
-	start, seen := -1, 0
+	start, seen, startSeen := -1, 0, 0
 	for i, l := range lines {
 		if strings.TrimSpace(l) == "" {
 			continue
 		}
-		if seen++; seen > 30 {
+		if seen++; seen > maxHeadingLine {
 			break
 		}
 		c := Compact(l)
 		for _, hs := range headingStarts {
 			if strings.HasPrefix(c, hs.prefix) {
-				start, h.Type = i, hs.kind
+				start, h.Type, startSeen = i, hs.kind, seen
 				break
 			}
 		}
@@ -154,6 +179,16 @@ func ReadHeading(firstPage string) Heading {
 	}
 	if start < 0 {
 		return h
+	}
+	h.Line = startSeen
+	// The year often sits on a line BEFORE the keyword line ("A.A. 2026/27" above
+	// "AVVISO DI AMMISSIONE", or at the very top of a cover page), so up to yearLookBack
+	// non-empty lines above it are read too.
+	var before []string
+	for i := start - 1; i >= 0 && len(before) < yearLookBack; i-- {
+		if l := strings.TrimSpace(lines[i]); l != "" {
+			before = append([]string{l}, before...)
+		}
 	}
 	var block []string
 	for i := start; i < len(lines) && len(block) < 5; i++ {
@@ -166,14 +201,14 @@ func ReadHeading(firstPage string) Heading {
 		}
 		block = append(block, l)
 	}
-	h.Compact = Compact(strings.Join(block, " "))
+	h.Compact = Compact(strings.Join(append(before, block...), " "))
 	readYear(&h)
 	return h
 }
 
 var (
 	// a.a. 2026/27, anno accademico 2026-2027: after Compact: "aa2026/27", "annoaccademico2026/2027".
-	headAcademic = regexp.MustCompile(`(?:aa|annoaccademico|annoaccad)(20\d\d)[/-](20)?(\d\d)`)
+	headAcademic = regexp.MustCompile(`(?:aa|ay|annoaccademico|annoaccad|academicyear)(20\d\d)[/-](20)?(\d\d)`)
 	// a bare range "2026/27" or "2026-2027".
 	headRange = regexp.MustCompile(`(?:^|[^0-9])(20\d\d)[/-](20)?(\d\d)(?:[^0-9]|$)`)
 	// per l'anno 2026: "anno" immediately followed by a year that is not the start of a range.
@@ -248,6 +283,31 @@ func DetectLanguage(text string) string {
 	return ""
 }
 
+// ---- eligibility years ------------------------------------------------------------
+
+// eligibilityRe finds "a.a. 2025/26", "a.a.2025/2026", "anno accademico 2025/26".
+var eligibilityRe = regexp.MustCompile(`(?i)(?:a\.\s?a\.|anno\s+accademico)\s*(20\d\d)\s*[/-]\s*(?:20)?(\d\d)`)
+
+// EligibilityYears lists the distinct academic years the body states ("2025/26"), in
+// order of first appearance. In a calendar-year call these are the years the students
+// must be enrolled in; they are what the calendar-to-academic mapping is checked against.
+func EligibilityYears(text string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range eligibilityRe.FindAllStringSubmatch(text, -1) {
+		a, _ := strconv.Atoi(m[1])
+		b, _ := strconv.Atoi(m[2])
+		if b != (a+1)%100 {
+			continue
+		}
+		if y := ayLabel(a); !seen[y] {
+			seen[y] = true
+			out = append(out, y)
+		}
+	}
+	return out
+}
+
 // ParsedCheck is the outcome of checking a downloaded document against the decision
 // that was made before the download.
 type ParsedCheck struct {
@@ -256,19 +316,34 @@ type ParsedCheck struct {
 	AcademicYear     string // stated or mapped; "" if the heading has none
 	Current          bool   // the academic year is the current one or later
 	DeadlinesAllowed bool
-	Notes            []string // why not, when not
+	Notes            []string // why deadline extraction is blocked
+	// NeedsReview: two things the rules cannot reconcile (the heading's two kinds of year,
+	// a heading that contradicts the file name, a calendar year whose mapped academic year
+	// is not the one the body says students must be enrolled in). A person decides; the
+	// rule is never applied silently over a conflict.
+	NeedsReview bool
+	// MappingConfirmed: for a calendar-year heading, the body states the mapped academic
+	// year as the eligibility year.
+	MappingConfirmed bool
+	Warnings         []string // things worth seeing that do not block anything
 }
 
-// CheckParsed checks a downloaded document, from the text of its first page, before
+// CheckParsed checks a downloaded document, from the text of its first pages (the heading
+// is read from the top; language and eligibility years use all the text given, up to three
+// pages is enough), before
 // deadline extraction. Deadlines are extracted only from a document that is, on its
 // parsed text: ingested by the scope rule, Italian, a call (bando/avviso), and for the
 // current academic year (a calendar-year call counts through AcademicYearOfCalendar).
 // If the heading's year contradicts the year read from the file name before the
 // download, nothing is guessed: deadlines are not extracted and the reason is given.
-func (c *Classifier) CheckParsed(r Result, firstPage string) ParsedCheck {
-	h := ReadHeading(firstPage)
-	pc := ParsedCheck{Heading: h, Lang: DetectLanguage(firstPage), AcademicYear: h.AcademicYear}
+func (c *Classifier) CheckParsed(r Result, text string) ParsedCheck {
+	h := ReadHeading(text)
+	pc := ParsedCheck{Heading: h, Lang: DetectLanguage(text), AcademicYear: h.AcademicYear}
 	no := func(format string, a ...any) { pc.Notes = append(pc.Notes, fmt.Sprintf(format, a...)) }
+	review := func(format string, a ...any) {
+		pc.NeedsReview = true
+		no(format, a...)
+	}
 
 	if h.AcademicYear != "" {
 		if start, err := strconv.Atoi(h.AcademicYear[:4]); err == nil {
@@ -286,15 +361,60 @@ func (c *Classifier) CheckParsed(r Result, firstPage string) ParsedCheck {
 	}
 	switch {
 	case h.Conflict != "":
-		no("%s", h.Conflict)
+		review("%s", h.Conflict)
 	case h.AcademicYear == "":
 		no("the heading states no year")
 	case !pc.Current:
 		no("the heading is for %s, before %s", h.AcademicYear, c.currentYear)
 	}
 	if r.Year != "" && h.AcademicYear != "" && r.Year != h.AcademicYear {
-		no("the file name says %s but the heading says %s", r.Year, h.AcademicYear)
+		review("the file name says %s but the heading says %s", r.Year, h.AcademicYear)
+	}
+	if h.YearKind == YearCalendar {
+		// The mapping calendar year -> academic year was verified on one document (the 2026
+		// rent bando). Check it against the body every time: if the body says the students
+		// must be enrolled in another academic year, a person decides.
+		elig := EligibilityYears(text)
+		switch {
+		case len(elig) == 0:
+			pc.Warnings = append(pc.Warnings, fmt.Sprintf("calendar year %d mapped to %s, but the text states no eligibility academic year to confirm it", h.CalendarYear, h.AcademicYear))
+		case contains(elig, h.AcademicYear):
+			pc.MappingConfirmed = true
+		default:
+			review("calendar year %d maps to %s, but the text names %s as the academic year of the students", h.CalendarYear, h.AcademicYear, strings.Join(elig, ", "))
+		}
 	}
 	pc.DeadlinesAllowed = len(pc.Notes) == 0
 	return pc
+}
+
+// TypeCounts counts checked documents by detected type. Unknown is the number of
+// documents whose heading the detector did not recognise: deadline extraction is blocked
+// for them, so the number must be visible (printed by cmd/pdfheadings now; a metric when
+// the crawler runs).
+type TypeCounts struct {
+	Total            int
+	ByType           map[Kind]int
+	Unknown          int
+	NeedsReview      int
+	DeadlinesBlocked int
+}
+
+// CountTypes counts a list of checks.
+func CountTypes(checks []ParsedCheck) TypeCounts {
+	c := TypeCounts{ByType: map[Kind]int{}}
+	for _, pc := range checks {
+		c.Total++
+		c.ByType[pc.Heading.Type]++
+		if pc.Heading.Type == KindUnknown {
+			c.Unknown++
+		}
+		if pc.NeedsReview {
+			c.NeedsReview++
+		}
+		if !pc.DeadlinesAllowed {
+			c.DeadlinesBlocked++
+		}
+	}
+	return c
 }

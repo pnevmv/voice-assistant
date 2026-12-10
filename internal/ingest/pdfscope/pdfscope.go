@@ -49,7 +49,11 @@ const (
 	KindResults Kind = "results" // graduatorie, punteggi, posti disponibili
 	KindForm    Kind = "form"
 	KindGuide   Kind = "guide" // guides, FAQ, tutorials, brochures
-	KindRule    Kind = "rule"  // decreti, regolamenti, circolari, tables, calendars
+	// KindNotice: a notice, confirmation or instructions ("Istruzioni seconda selezione",
+	// "Conferma attivazione selezione di recupero"). Not a call, but it can carry real
+	// dates, so it is its own type and not "unknown".
+	KindNotice  Kind = "notice"
+	KindRule    Kind = "rule" // decreti, regolamenti, circolari, tables, calendars
 	KindUnknown Kind = "unknown"
 )
 
