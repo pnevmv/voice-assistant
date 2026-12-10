@@ -78,6 +78,9 @@ A page can be reachable under several URLs: an old address that redirects to a n
 ### Provenance columns on versions
 `x_robots_tag` (raw header, e.g. `noindex, nofollow`), `published_at_source` (`document` when the date was read from the text, `http_last_modified` when the Last-Modified header is the fallback), `ingest_source` (`crawl` or `manual`, see the manual ingestion fallback).
 
+### Calendar-year calls
+Most documents are for an academic year (`2026/27`). Some calls are for a **calendar** year: the 2026 rent-contribution bando is "per l'anno 2026" for students enrolled in a.a. 2025/26. `document_versions.year_kind` is `academic` (default) or `calendar`; for `calendar`, `calendar_year` is the year (2026) and `academic_year` is **mapped** to `(Y-1)/Y`, the academic year running when Y begins (2026 maps to 2025/26, 2027 to 2026/27). A CHECK constraint enforces the mapping, so retrieval filters on `academic_year` work unchanged and an answer can say "a call for the calendar year 2026". The year is read from the document's heading (`pdfscope.ReadHeading`), not from the a.a. inside the text, which is the eligibility year.
+
 ### Versions, not overwrites
 A **document** is a URL. Anything that can change belongs to a **version**: text, `academic_year`, `published_at`, `language`, `title`. `UNIQUE (document_id, content_hash)` makes re-crawls idempotent. If content reverts to a previously seen hash, the crawler re-uses that version row instead of inserting.
 

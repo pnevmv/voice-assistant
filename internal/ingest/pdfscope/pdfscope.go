@@ -331,7 +331,7 @@ func (c *Classifier) Classify(l PDFLink) Result {
 	// 0. The link text and the file name disagree about the year: a person decides.
 	if len(strong) > 0 && len(weak) > 0 && weak[len(weak)-1] >= c.currentStart && strong[len(strong)-1] < c.currentStart && !archiveOnly {
 		r.Year = ayLabel(strong[len(strong)-1])
-		return finish(ClassArchived, "low", fmt.Sprintf("conflict: the name or link text says %s, another part says %d; kept out until checked", r.Year, weak[len(weak)-1]))
+		return finish(ClassArchived, "low", fmt.Sprintf("conflict: the name or link text says %s, another part says %d (a calendar-year call looks like this: calendar year in the name, students' academic year in the link text); kept out until checked", r.Year, weak[len(weak)-1]))
 	}
 	// 1. Archived: linked only from archive pages, or the name says an earlier year.
 	if archiveOnly {
