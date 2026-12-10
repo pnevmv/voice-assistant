@@ -55,8 +55,8 @@ erDiagram
 | Table | Purpose | Written by | Read by |
 |---|---|---|---|
 | `crawl_jobs` | One row per crawler run; config snapshot and stats | crawler | ops, metrics |
-| `crawl_urls` | Per-URL crawl state: ETag, next fetch time, failures, robots/out-of-scope outcome, `discovered_via` (seed/sitemap/link/manual) | crawler | crawler |
-| `documents` | Stable source URL, default `doc_type`, liveness (`active/gone/excluded`), `translation_of` (→ the Italian original) | crawler | all |
+| `crawl_urls` | Per-URL crawl state: ETag, next fetch time, failures, robots/out-of-scope outcome, `discovered_via` (seed/sitemap/link/manual), `in_sitemap`, `sitemap_lastmod`, and `alias_reason` when the URL is an alias of its document | crawler | crawler |
+| `documents` | Stable source URL (`canonical_url`, the URL cited to users), default `doc_type`, liveness (`active/gone/excluded`), `translation_of` (→ the Italian original) | crawler | all |
 | `document_versions` | Immutable content snapshot + the indexing work queue + `is_current` | crawler (insert), rag indexer (status, promotion) | rag |
 | `chunks` | Retrieval units with embedding and FTS vector | crawler (insert), rag indexer (embedding, `is_current`) | rag |
 | `deadlines` | Structured, quote-verified deadlines (Italian originals only). **Read through the `servable_deadlines` view** | rag indexer | rag, eval |
@@ -67,6 +67,13 @@ erDiagram
 
 ### Translations
 `documents.translation_of` points from a translation (e.g. the English bando) to its Italian original (`NULL` for originals). The language itself is stored on the version. Both are chunked and embedded; at retrieval time context keeps one language per document family. `translation_of <> id` is enforced.
+
+### One document, several URLs (aliases)
+A page can be reachable under several URLs: an old address that redirects to a new one, or the same page at two addresses with no canonical tag (the scholarship hub is at `/borse-studio-regionali`, which the sitemap omits, and at a `/servizi/supporto-studio/...` address). That is **one `documents` row with several `crawl_urls` rows** (`crawl_urls.document_id`), not two documents with one dropped: a fetch of any of the URLs is recognised and lands on the same document.
+- **Evidence for an alias** (`crawl_urls.alias_reason`): `redirect` (one URL redirects to the other), or `same_content` (different final URLs with the same extracted text, the same title and the same language). Identical text alone is not evidence: three admission pages share an "information being updated" placeholder and are different documents.
+- **The URL to cite** is `documents.canonical_url`, chosen by this rule: the URL present in the sitemap (`crawl_urls.in_sitemap`); otherwise the final redirect target. Ties: a redirect target beats a URL that itself redirects, then the shorter URL, then alphabetical order. The canonical URL's own `crawl_urls` row has `alias_reason IS NULL`; every other URL of the document has it set (enforced: an alias must have a document).
+- The rule is implemented by `discover.GroupAliases`; `discover.AliasIndex` resolves any spelling of a URL (case, default port, fragment, tracking parameters) to the URL to cite.
+- Identical text across **different documents** is expected (placeholders) and is handled at indexing time, not by merging documents.
 
 ### Provenance columns on versions
 `x_robots_tag` (raw header, e.g. `noindex, nofollow`), `published_at_source` (`document` when the date was read from the text, `http_last_modified` when the Last-Modified header is the fallback), `ingest_source` (`crawl` or `manual`, see the manual ingestion fallback).

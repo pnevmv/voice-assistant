@@ -113,6 +113,9 @@ cmd/llmprobe, cmd/usagebackfill   debugging and ledger-repair commands
 cmd/pdfcompare                    reproduces the PDF text-extraction comparison (docs/eval/PDF_TEXT_EXTRACTION.md)
 internal/ingest/pdftext           pdftotext wrapper and the per-page extraction policy (M2)
 internal/ingest/fetch             polite HTTP fetcher: allowlist, robots.txt, rate limit, conditional GET (M2)
+internal/ingest/discover          sitemap parser, canonical URLs, crawl scope, link extraction, discovery (M2)
+internal/ingest/htmlmain          main-content extractor for HTML pages (text for hashing and chunking)
+cmd/discover                      review the crawl scope (`-sitemap-dir <dir> -list 50`), take snapshots (`-snapshot`) and compare them (`-diff old new`)
 cmd/fetchprobe                    try the fetcher on real URLs (`go run ./cmd/fetchprobe <url>`; needs CRAWLER_CONTACT in .env)
 migrations/               goose SQL migrations
 config/                   non-secret service config
