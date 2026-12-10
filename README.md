@@ -2,7 +2,7 @@
 
 A voice + text assistant that answers questions about the University of Padua — admission documents and procedures, deadlines for the current academic year (2026/27) and the regional scholarship — in Russian, English and Italian. Every answer cites official sources with their dates, states which academic year it applies to, and says "not found in official documents" instead of guessing.
 
-> **Status:** M0 (scaffolding) and M1 (LLM gateway) are done; the golden set has its first verified records. `rag`, `voice` and `crawler` still start and shut down gracefully but implement no business logic. Next: M2, the crawler and deadline extraction. See [`docs/ROADMAP.md`](docs/ROADMAP.md).
+> **Status:** M0 (scaffolding) and M1 (LLM gateway) are done; the golden set has 7 verified records. **M2 (crawler and deadlines) is in progress:** the fetcher, URL discovery, the HTML main-content extractor, snapshots, URL aliases and the PDF scope rule are built and tested, but the crawler does not yet store anything (persistence, the PDF parser and the chunker come next). `rag`, `voice` and `crawler` still start and shut down gracefully but implement no business logic. See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## Components
 
@@ -11,7 +11,7 @@ A voice + text assistant that answers questions about the University of Padua �
 | `gateway` | 8081 | LLM gateway: OpenAI-compatible chat (JSON + SSE) and embeddings, retries, fallback, cache, cost accounting. **Implemented (M1)** |
 | `rag` | 8082 | Hybrid retrieval, structured deadlines, cited answers, indexer worker |
 | `voice` | 8083 | ElevenLabs STT → RAG → streaming TTS |
-| `crawler` | 8084 | Crawl unipd.it (+ configured hosts), parse HTML/PDF, version, chunk |
+| `crawler` | 8084 | Crawl unipd.it (+ configured hosts), parse HTML/PDF, version, chunk. **Building blocks done (M2), not yet assembled into the service** |
 | `eval/` | — | Python eval harness and golden set |
 
 Docs: [Architecture](docs/ARCHITECTURE.md) · [Data model](docs/DATA_MODEL.md) · [ADRs](docs/adr/README.md) · [Roadmap](docs/ROADMAP.md) · [Golden set format](docs/eval/GOLDEN_SET_FORMAT.md)
@@ -98,9 +98,32 @@ make usage-backfill                   # import it
 
 **Debugging without a client:** `go run ./cmd/llmprobe -gateway http://127.0.0.1:8081 -alias smart -repeat 2 -prompt "..."` (shows the cache hit on the second call; `-stream`, and `-embed "text one|text two"` print vector sizes and cosine similarities). `-break-primary` demonstrates fallback by using a primary with an invalid key.
 
+## Crawler tools (M2)
+
+The crawler's pieces are usable on their own, offline or against the real site. All of them read [`config/crawler.example.yaml`](config/crawler.example.yaml) (scope, recrawl intervals, PDF policy, seeds; unknown keys are an error). Live commands need `CRAWLER_USER_AGENT` and a real `CRAWLER_CONTACT` in `.env`; the fetcher refuses to start with a placeholder, and it honours robots.txt and `Crawl-delay` and sends one request at a time per host.
+
+```sh
+# Review the crawl scope against the saved sitemaps (offline, seconds)
+go run ./cmd/discover -sitemap-dir <dir> -list 50
+
+# Snapshot the in-scope pages (live, 1 request/s) and compare two snapshots a week apart:
+# does sitemap lastmod reliably show which pages changed? (ADR-0014, decision 4)
+go run ./cmd/discover -live -snapshot data/snapshots/<date> -content
+go run ./cmd/discover -diff data/snapshots/<old> data/snapshots/<new>    # exit code 2 = a change was missed
+
+# Which of the PDFs linked from those pages would be ingested? (offline)
+go run ./cmd/discover -pdf-report data/snapshots/<date> [-pdf-list current_call|archived|form|other|low]
+
+# Try the fetcher on one URL, or compare pdftotext modes on a PDF
+go run ./cmd/fetchprobe <url>
+go run ./cmd/pdfcompare -pdf <file.pdf>
+```
+
+What the crawler ingests is deliberately narrow: admissions, fees, the regional scholarship, housing and international students; of the linked PDFs, only calls of the current academic year and the scholarship documents (archived years, forms and rankings are skipped; ranking lists contain personal data). The decisions and the evidence are in [ADR-0013](docs/adr/0013-fetcher-policy.md) (fetcher) and [ADR-0014](docs/adr/0014-url-discovery.md) (discovery, aliases, PDF scope); [`docs/eval/PDF_TEXT_EXTRACTION.md`](docs/eval/PDF_TEXT_EXTRACTION.md) explains how text is taken out of the PDFs. Snapshots in `data/` are git-ignored.
+
 ## Configuration
 
-Environment variables only; see [`.env.example`](.env.example). Secrets (`AZURE_OPENAI_API_KEY`, `OPENAI_API_KEY`, `ELEVENLABS_API_KEY`) live in `.env`, which is git-ignored. Gateway routing lives in `config/gateway.local.yaml` / `config/gateway.example.yaml` (no secrets; they name the env vars to read, and unknown keys are an error).
+Environment variables (see [`.env.example`](.env.example)) plus non-secret YAML for routing and crawling. Secrets (`AZURE_OPENAI_API_KEY`, `OPENAI_API_KEY`, `ELEVENLABS_API_KEY`) live in `.env`, which is git-ignored. Gateway routing lives in `config/gateway.local.yaml` / `config/gateway.example.yaml` and crawler scope in `config/crawler.example.yaml` (no secrets; they name the env vars to read, and unknown keys are an error).
 
 ## Repository layout
 
@@ -115,7 +138,8 @@ internal/ingest/pdftext           pdftotext wrapper and the per-page extraction 
 internal/ingest/fetch             polite HTTP fetcher: allowlist, robots.txt, rate limit, conditional GET (M2)
 internal/ingest/discover          sitemap parser, canonical URLs, crawl scope, link extraction, discovery (M2)
 internal/ingest/htmlmain          main-content extractor for HTML pages (text for hashing and chunking)
-cmd/discover                      review the crawl scope (`-sitemap-dir <dir> -list 50`), take snapshots (`-snapshot`) and compare them (`-diff old new`)
+internal/ingest/pdfscope          which linked PDFs are ingested: current-year calls and regional scholarship documents (ADR-0014)
+cmd/discover                      review the crawl scope (`-sitemap-dir <dir> -list 50`), take snapshots (`-live -snapshot <dir> -content`), compare them (`-diff old new`) and classify the linked PDFs offline (`-pdf-report <snapshot dir>`)
 cmd/fetchprobe                    try the fetcher on real URLs (`go run ./cmd/fetchprobe <url>`; needs CRAWLER_CONTACT in .env)
 migrations/               goose SQL migrations
 config/                   non-secret service config
