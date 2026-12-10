@@ -61,6 +61,29 @@ recrawl:
   html_listing: 24h        # landing/listing pages: find new files quickly
   pdf: 168h                # known PDFs: cheap conditional GET
 
+# Which linked PDFs are ingested (ADR-0014, PDF scope). Decided from the URL, the text of the links to a
+# file and the pages that link to it, before anything is downloaded. Ingest: calls of the current academic
+# year, and the documents of the regional scholarship. Skip: archived years, forms and templates, and
+# everything else (rankings, guides, regulations, ...), which are candidate extensions after the M4 baseline.
+pdf:
+  current_year: "2026/27"
+  archive_pages:                      # a PDF linked ONLY from these pages is archived
+    - '^/archivio-'
+  current_pages:                      # pages about the current year: an undated call linked from here is current
+    - '^/(ammissioni-|avvisi-ammissione-|requisiti-ammissione-|risultati-ammissione|graduatorie-ammissione|borse-studio-|contribuzione|esoneri-|rimborso-|alloggi-)'
+    - '^/servizi/supporto-studio/borse-premi-studio/'
+  scholarship:                        # the regional scholarship documents
+    pages:
+      - '^/(borse-studio-regionali|graduatorie-borse-studio-regionali)$'
+      - '^/servizi/supporto-studio/borse-premi-studio/borse-studio-alloggi-sussidi-straordinari$'
+    files:
+      - '(?i)bors[ae][ _-]*(di[ _-]*)?stud'
+      - '(?i)decreto[ _-]*ministeriale'
+      - '(?i)verifica[ _-]*alloggio'
+      - '(?i)distanze[ _-]*geografiche'
+  fixtures:                           # archived, kept only as sources of test and eval fixtures: never ingested
+    - https://wwwassets.unipd.it/sites/default/files/2026-07/Bando%20borse%20di%20studio%20regionali%202025-2026.pdf
+
 seeds:
   # The scholarship hub. NOT in the sitemap (observed 2026-12-10), yet it links to every document that
   # matters (bando IT/EN, DM 176, housing FAQs, distance table), so it must be a seed.

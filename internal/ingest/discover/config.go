@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
+
+var academicYear = regexp.MustCompile(`^20\d\d/\d\d$`)
 
 // Seed is a URL the crawler always knows about, with what the operator knows
 // about it that the page cannot say reliably (year, language, translation).
@@ -38,6 +41,31 @@ type Recrawl struct {
 	PDF time.Duration `yaml:"pdf"`
 }
 
+// PDFPolicy says which linked PDFs are ingested (ADR-0014, PDF scope). It is data:
+// pdfscope.Classify applies it, using only what is known before downloading a file
+// (its URL, the text of the links to it, and the pages that link to it).
+type PDFPolicy struct {
+	// CurrentYear is the academic year in force, "2026/27". Documents of earlier years
+	// are archived; a document of a later year (a call published ahead) counts as current.
+	CurrentYear string `yaml:"current_year"`
+	// ArchivePages (regular expressions on the page path): a PDF linked only from such
+	// pages is archived whatever its name says.
+	ArchivePages []string `yaml:"archive_pages"`
+	// CurrentPages: pages that describe the current academic year. A call without a
+	// year in its name that is linked from one of them is treated as current.
+	CurrentPages []string `yaml:"current_pages"`
+	// Scholarship identifies the documents of the regional scholarship.
+	Scholarship struct {
+		// Pages: a PDF linked from one of these pages is a scholarship document.
+		Pages []string `yaml:"pages"`
+		// Files: regular expressions on the file name and link text.
+		Files []string `yaml:"files"`
+	} `yaml:"scholarship"`
+	// Fixtures are archived documents kept only as sources of test and eval fixtures:
+	// they are never ingested into the index.
+	Fixtures []string `yaml:"fixtures"`
+}
+
 // Config is the crawler configuration file (config/crawler*.yaml). No secrets:
 // the contact address and the rate override come from the environment.
 type Config struct {
@@ -45,6 +73,7 @@ type Config struct {
 	MaxDepth    int           `yaml:"max_depth"`
 	Scope       ScopeConfig   `yaml:"scope"`
 	Recrawl     Recrawl       `yaml:"recrawl"`
+	PDF         PDFPolicy     `yaml:"pdf"`
 	Seeds       []Seed        `yaml:"seeds"`
 }
 
@@ -111,6 +140,22 @@ func (c *Config) Validate() error {
 	for host, r := range c.Scope.Hosts {
 		for _, s := range r.Sitemaps {
 			inScope("sitemap of "+host, s)
+		}
+	}
+	if c.PDF.CurrentYear != "" && !academicYear.MatchString(c.PDF.CurrentYear) {
+		add("pdf.current_year %q must look like 2026/27", c.PDF.CurrentYear)
+	}
+	for name, list := range map[string][]string{"pdf.archive_pages": c.PDF.ArchivePages, "pdf.current_pages": c.PDF.CurrentPages,
+		"pdf.scholarship.pages": c.PDF.Scholarship.Pages, "pdf.scholarship.files": c.PDF.Scholarship.Files} {
+		for _, p := range list {
+			if _, err := regexp.Compile(p); err != nil {
+				add("%s %q: %v", name, p, err)
+			}
+		}
+	}
+	for i, f := range c.PDF.Fixtures {
+		if _, err := Canonical(f); err != nil {
+			add("pdf.fixtures[%d] %q: %v", i, f, err)
 		}
 	}
 	for i, s := range c.Seeds {

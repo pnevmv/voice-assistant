@@ -35,6 +35,7 @@ import (
 	"unipd-voice-assistant/internal/ingest/discover"
 	"unipd-voice-assistant/internal/ingest/fetch"
 	"unipd-voice-assistant/internal/ingest/htmlmain"
+	"unipd-voice-assistant/internal/ingest/pdfscope"
 	"unipd-voice-assistant/internal/platform"
 )
 
@@ -64,9 +65,14 @@ func run() error {
 	sample := flag.Int("sample", 12, "with -content: fetch this many pages twice to check the extraction is deterministic")
 	limit := flag.Int("limit", 0, "with -content: stop after this many pages (development)")
 	aliases := flag.Bool("aliases", false, "fetch the URLs given as arguments and group those that are one document (needs -sitemap-dir or -live to know which are in the sitemap)")
+	pdfReport := flag.String("pdf-report", "", "classify the PDFs linked from this snapshot directory by the pdf: policy of the config (offline)")
+	pdfList := flag.String("pdf-list", "", "with -pdf-report: also list the files of this class (current_call|archived|form|other) or \"low\" for low-confidence ones")
 	diff := flag.Bool("diff", false, "compare two snapshot directories given as arguments (old new)")
 	flag.Parse()
 
+	if *pdfReport != "" {
+		return runPDFReport(*cfgPath, *pdfReport, *pdfList)
+	}
 	if *diff {
 		if flag.NArg() != 2 {
 			return errors.New("-diff needs two snapshot directories: old new")
@@ -434,6 +440,80 @@ func runDiff(oldDir, newDir string) error {
 		fmt.Println("VERDICT: inconclusive. No page changed in this window, so nothing was tested. Compare again after more time.")
 	default:
 		fmt.Printf("VERDICT: no missed changes among %d pages, with %d real changes all signalled by lastmod. Good evidence, not proof: repeat before dropping the periodic full re-fetch.\n", r.Compared, c[discover.OutcomeTruePositive])
+	}
+	return nil
+}
+
+func runPDFReport(cfgPath, snapDir, list string) error {
+	cfg, err := discover.LoadConfig(cfgPath)
+	if err != nil {
+		return err
+	}
+	scope, err := cfg.NewScope()
+	if err != nil {
+		return err
+	}
+	cl, err := pdfscope.New(cfg.PDF)
+	if err != nil {
+		return err
+	}
+	snap, err := discover.ReadSnapshot(snapDir)
+	if err != nil {
+		return err
+	}
+	links := pdfscope.LinksFromSnapshot(snap)
+	var results []pdfscope.Result
+	outOfScope := 0
+	for _, l := range links {
+		if !scope.Check(l.URL).In {
+			outOfScope++
+			continue
+		}
+		results = append(results, cl.Classify(l))
+	}
+	sum := pdfscope.Summarise(results)
+	fmt.Printf("PDF links in %s: %d distinct (%d on hosts outside the crawl scope, not classified)\nclassified: %d, policy year %s\n\n", snapDir, len(links), outOfScope, sum.Total, cfg.PDF.CurrentYear)
+	fmt.Println("class            files   action taken")
+	for _, c := range []pdfscope.Class{pdfscope.ClassCurrentCall, pdfscope.ClassArchived, pdfscope.ClassForm, pdfscope.ClassOther} {
+		act := map[pdfscope.Action]int{}
+		for _, r := range results {
+			if r.Class == c {
+				act[r.Action]++
+			}
+		}
+		fmt.Printf("%-16s %5d   ingest %d, skip %d, fixture %d\n", c, sum.ByClass[c], act[pdfscope.ActionIngest], act[pdfscope.ActionSkip], act[pdfscope.ActionFixture])
+		var kinds []string
+		for k, n := range sum.ByKind[c] {
+			kinds = append(kinds, fmt.Sprintf("%s %d", k, n))
+		}
+		sort.Strings(kinds)
+		if len(kinds) > 0 {
+			fmt.Printf("                       by kind: %s\n", strings.Join(kinds, ", "))
+		}
+	}
+	fmt.Printf("\nregional scholarship documents (flag): %d | deadline extraction candidates (Italian current-year calls): %d\n", sum.Scholarsh, sum.Deadlines)
+	fmt.Printf("ingested in total: %d | skipped: %d | kept as fixture sources: %d\n", sum.ByAction[pdfscope.ActionIngest], sum.ByAction[pdfscope.ActionSkip], sum.ByAction[pdfscope.ActionFixture])
+	fmt.Printf("confidence: %v\n", sum.Confidence)
+	var years []string
+	for y, n := range sum.ByYear {
+		years = append(years, fmt.Sprintf("%s %d", y, n))
+	}
+	sort.Strings(years)
+	fmt.Printf("academic year read from the names: %s\n", strings.Join(years, " | "))
+
+	if list != "" {
+		fmt.Printf("\nfiles (%s):\n", list)
+		for _, r := range results {
+			if (list == "low" && r.Confidence != "low") || (list != "low" && string(r.Class) != list) {
+				continue
+			}
+			name := r.Link.URL[strings.LastIndex(r.Link.URL, "/")+1:]
+			text := ""
+			if len(r.Link.Texts) > 0 {
+				text = r.Link.Texts[0]
+			}
+			fmt.Printf("  %-12s %-8s %-8s %-4s %-6s %-58.58s | %-34.34s | %s\n", r.Class, r.Kind, r.Year, r.Lang, r.Confidence, name, text, r.Reason)
+		}
 	}
 	return nil
 }
