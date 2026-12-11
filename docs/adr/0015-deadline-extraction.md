@@ -20,6 +20,20 @@ ADR-0004 fixed the principle: the LLM proposes rows, nothing it says is trusted,
 5. **Stored, then judged by the same rules as everything else** (`deadlines.Save`, one transaction): the plausibility window with its proportional hold (ADR-0014 decision 7); for a notice whose call is *resolved* (`resolved_amendments`), `Supersede` links each row to the call's row with the same `(event_key, applies_to)`, and **a notice row that matches no row, or several, is held for review with the reason** rather than served beside the call's date as if nothing were known. A version is extracted once; Save refuses a second time.
 6. **`cmd/extract`** runs extraction on one PDF or text file through the gateway without touching the database and prints every row with its status, the dropped ones and the cost. It is how the prompt and the vocabulary are tried on real documents.
 
+7. **Run-to-run variance: measured, and the largest part was representation, not facts (2026-12-11).** The first comparison (EXTRACTION_MODELS.md) showed 5 to 13 rows differing between runs on the 12-page Medicina call. Looking at which rows differed showed that most were **the same fact written differently**: the same enrolment window returned as `all`, `later_years` or `first_year`; a single day as a day or as a cut-off. So **a fact is identified by its event and dates only** (`dedupeKey`); the audience is an attribute decided by **plurality across runs, a tie being `all`** ("the document makes no distinction": a date shown for everybody rather than for the wrong audience), counted as the repairs `audience_by_vote` and `audience_tie_all`.
+   - **Majority vote** (`Input.Runs`, `cmd/ingest -votes`, `cmd/extract -votes`): the version is extracted N times, each run validated on its own, and a fact is kept when it passed validation in more than half of the runs; the vote is stored with the row (`extraction_votes`, `extraction_runs`, migration 16; 0 votes for a hidden row that never passed). A fact found in a minority is counted (`Counts.Unstable`), not kept.
+   - **Per-section extraction** (`LLMExtractor.Chunking = section`: cut at "Art. N", "3. TITLE" and all-capital headings, small sections merged to 4,000 characters, four requests at a time) is implemented and selectable.
+   - **Measurement** (the same call, gpt-5.4-nano, four runs per setting; "differs" = facts that are in one run and not in run 1, mean of runs 2-4; valid rows per run):
+
+     | setting | valid rows per run | differs from run 1 | tokens per run | cost per run |
+     |---|---|---|---|---|
+     | windows, 1 run | 10, 10, 9, 9 | **0.7** | 22k | $0.003 |
+     | sections, 1 run | 7, 11, 8, 11 | 4.3 | 31k | $0.003–0.004 |
+     | sections, vote of 3 | 10, 11, 9, 11 | 2.3 | 92k | $0.010 |
+     | windows, vote of 3 | 9, 9, 9, 10 | 1.7 | 66k | $0.010 |
+
+   - **Conclusion, on one document and four runs (weak evidence):** once the audience is no longer part of a fact's identity, plain windows are the most stable and the cheapest; sections made it worse (why was not investigated; a guess is that context a fact needs sits across a cut); the vote reduced the variance of sections but did not beat windows and costs three times as much. **Defaults: windows, one run.** Both options stay in the code; the decision is to be revisited with the gold (`cmd/extractscore`), which measures what the stability numbers cannot: whether the facts are right.
+
 ## Not yet done
 - Orchestration: choosing the versions to extract (gate from `ParsedCheck` and the year evidence), writing the version, document and amendment rows (they come with persistence of the crawl), recomputing `supersedes_id` for a notice whose link a reviewer confirms after its rows were saved.
 - Several windows of one event for one audience (the call has three enrolment windows after the successive rankings): they are separate rows with the same key, so a Proroga of one of them is held for review. A sequence number in the vocabulary would fix it, at the price of the model having to count.

@@ -237,3 +237,29 @@ func TestAnInferredYearIsStoredAndServedWithItsSource(t *testing.T) {
 		t.Error("an inferred year without its source must be refused by the schema")
 	}
 }
+
+func TestTheVoteIsStoredWithTheRow(t *testing.T) {
+	ctx, x := tx(t)
+	d := doc(t, ctx, x, "voted")
+	v := version(t, ctx, x, d, "high", "")
+	text := "Il test è il 25 settembre 2026."
+	c := deadlines.Candidate{EventKey: "test", AppliesTo: "all", StartsOn: "2026-09-25", EndsOn: "2026-09-25", DateText: "25 settembre 2026", SourceQuote: text}
+	bad := c
+	bad.EventKey, bad.SourceQuote = "enrolment", "una frase inventata"
+	res, err := deadlines.Run(ctx, canned{[]deadlines.Candidate{c, bad}}, deadlines.Input{Text: text, AcademicYear: "2026/27", Runs: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deadlines.Save(ctx, x, deadlines.Version{ID: v, DocumentID: d}, res, "m"); err != nil {
+		t.Fatal(err)
+	}
+	if got := one[string](t, ctx, x, `SELECT extraction_votes || '/' || extraction_runs FROM deadlines WHERE version_id = $1 AND event_key = 'test'`, v); got != "3/3" {
+		t.Errorf("votes %s", got)
+	}
+	if got := one[string](t, ctx, x, `SELECT extraction_votes || '/' || extraction_runs FROM deadlines WHERE version_id = $1 AND event_key = 'enrolment'`, v); got != "0/3" {
+		t.Errorf("a row that never passed has no vote: %s", got)
+	}
+	if !rejects(t, ctx, x, `UPDATE deadlines SET extraction_votes = 4 WHERE version_id = $1`, v) {
+		t.Error("more votes than runs must be refused by the schema")
+	}
+}

@@ -29,7 +29,9 @@ type Pipeline struct {
 	PDF        *pdftext.Extractor
 	Extractor  deadlines.Extractor
 	Model      string // recorded on the rows of the deadlines
-	RawDir     string // where fetched bytes are kept (git-ignored); "" = not kept
+	// Votes: how many times a version is extracted; a row must be found in a majority of them.
+	Votes  int
+	RawDir string // where fetched bytes are kept (git-ignored); "" = not kept
 	// CurrentStart is the first year of the current academic year (2026 for 2026/27): a
 	// version whose year is older is not extracted from, even if a reviewer approved it.
 	CurrentStart int

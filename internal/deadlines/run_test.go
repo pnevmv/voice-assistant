@@ -4,20 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"unipd-voice-assistant/internal/llm/client"
 )
 
 type fakeLLM struct {
+	mu    sync.Mutex
 	reply []string // one reply per call
 	calls []client.Request
 	err   error
 }
 
 func (f *fakeLLM) Chat(_ context.Context, req client.Request) (*client.Response, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, req)
 	if f.err != nil {
 		return nil, f.err
@@ -211,8 +216,9 @@ func TestACutoffThatRestatesThePeriodIsNotASecondRow(t *testing.T) {
 	for _, r := range res.Rows {
 		got = append(got, r.Row.AppliesTo+" "+isoDay(r.Row.StartsOn)+".."+isoDay(r.Row.EndsOn))
 	}
-	// the restated cut-off is gone; the other audience and the other day are different rows
-	want := "[first_year ..2026-09-11 later_years 2026-09-01..2026-09-11 later_years ..2026-09-12]"
+	// the restated cut-off is gone (also the one given for another audience: the audience is an
+	// attribute of a fact, not part of its identity); the other day is a different fact
+	want := "[later_years 2026-09-01..2026-09-11 later_years ..2026-09-12]"
 	if fmtList(got) != want {
 		t.Errorf("rows %v", got)
 	}
@@ -250,5 +256,148 @@ func TestRepairsAreCountedAndSummed(t *testing.T) {
 	zero.Add(res.Counts) // the zero value is usable
 	if zero.Rows != res.Counts.Rows {
 		t.Error("zero Counts")
+	}
+}
+
+// sequence returns a different candidate list on each call: the model is not deterministic.
+type sequence struct {
+	lists [][]Candidate
+	n     int
+}
+
+func (s *sequence) Extract(context.Context, Input) ([]Candidate, error) {
+	l := s.lists[s.n%len(s.lists)]
+	s.n++
+	return l, nil
+}
+
+func TestAMajorityOfRunsDecidesAndTheVoteIsRecorded(t *testing.T) {
+	text := callText(t)
+	other := callTest
+	other.EndsOn, other.StartsOn = "2026-09-26", "2026-09-26"
+	other.SourceQuote, other.DateText = "La prova di ammissione ha luogo il 25 settembre 2026 alle ore 11:00.", "25 settembre 2026"
+	// callPeriod in all three runs, callTest in two, a row that fails validation in one
+	bad := callTest
+	bad.SourceQuote = "una frase che non c'è"
+	ex := &sequence{lists: [][]Candidate{{callPeriod, callTest, bad}, {callPeriod, callTest}, {callPeriod}}}
+	res, err := Run(context.Background(), ex, Input{Text: text, AcademicYear: "2026/27", Runs: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	votes := map[string]string{}
+	for _, r := range res.Rows {
+		votes[r.Row.EventKey+"/"+isoDay(r.Row.EndsOn)] = fmt.Sprintf("%d/%d ok=%v", r.Row.Votes, r.Row.Runs, r.OK())
+	}
+	if votes["preenrolment/2026-09-11"] != "3/3 ok=true" || votes["test/2026-09-25"] != "2/3 ok=true" {
+		t.Errorf("%v", votes)
+	}
+	if res.Counts.Runs != 3 || res.Counts.Unstable != 0 || len(res.ValidRows) != 2 {
+		t.Errorf("%s", res.Counts)
+	}
+	// a row found in only one of three runs is not kept
+	ex = &sequence{lists: [][]Candidate{{callPeriod, callTest}, {callPeriod}, {callPeriod}}}
+	res, _ = Run(context.Background(), ex, Input{Text: text, AcademicYear: "2026/27", Runs: 3})
+	if len(res.Rows) != 1 || res.Counts.Unstable != 1 || res.Rows[0].Row.EventKey != "preenrolment" {
+		t.Errorf("1 of 3 is a minority: %+v %s", res.Rows, res.Counts)
+	}
+	// two runs need both: a majority of two is two
+	ex = &sequence{lists: [][]Candidate{{callPeriod, callTest}, {callPeriod}}}
+	res, _ = Run(context.Background(), ex, Input{Text: text, AcademicYear: "2026/27", Runs: 2})
+	if len(res.Rows) != 1 || res.Counts.Unstable != 1 {
+		t.Errorf("2 runs: %s", res.Counts)
+	}
+	// one run, no vote: every valid row has 1 of 1
+	ex = &sequence{lists: [][]Candidate{{callPeriod, callTest}}}
+	res, _ = Run(context.Background(), ex, Input{Text: text, AcademicYear: "2026/27"})
+	if len(res.Rows) != 2 || res.Rows[0].Row.Votes != 1 || res.Rows[0].Row.Runs != 1 || res.Counts.Runs != 1 {
+		t.Errorf("%+v", res.Rows)
+	}
+	_ = other
+}
+
+func TestSectionsCutAtHeadingsMergeSmallOnesAndLoseNothing(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("UNIVERSITÀ DEGLI STUDI DI PADOVA\n\n1. INFORMAZIONI GENERALI\n" + strings.Repeat("testo generale della sezione uno\n", 60))
+	b.WriteString("2. Domanda di riconoscimento crediti e modalità di valutazione\n" + strings.Repeat("testo della sezione due con le scadenze\n", 40))
+	b.WriteString("Art. 3 Scadenze\nnel periodo 1 settembre – 11 settembre 2026\n")
+	b.WriteString("Art. 4 Altro\nbreve\n")
+	text := b.String()
+	got := sections(text, 1500, 12000)
+	if len(got) < 3 {
+		t.Fatalf("expected several sections, got %d", len(got))
+	}
+	for i, s := range got {
+		if len(s) > 12000 {
+			t.Errorf("section %d too long", i)
+		}
+	}
+	joined := strings.Join(got, "\n")
+	for _, want := range []string{"1. INFORMAZIONI GENERALI", "2. Domanda di riconoscimento", "Art. 3 Scadenze", "nel periodo 1 settembre – 11 settembre 2026"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("lost %q", want)
+		}
+	}
+	// the small articles are merged with a neighbour, not sent alone
+	for _, s := range got {
+		if strings.HasPrefix(strings.TrimSpace(s), "Art. 4") && len(s) < 100 {
+			t.Errorf("a tiny section was sent alone: %q", s)
+		}
+	}
+	// a section over the maximum is cut into windows; nothing is lost
+	long := "1. TITOLO\n" + strings.Repeat("riga lunga di testo qualsiasi\n", 800)
+	parts := sections(long, 4000, 5000)
+	if len(parts) < 4 || strings.Count(strings.Join(parts, ""), "riga lunga") != 800 {
+		t.Errorf("%d parts, %d lines", len(parts), strings.Count(strings.Join(parts, ""), "riga lunga"))
+	}
+	// no headings at all: one piece up to the maximum
+	if p := sections(strings.Repeat("testo semplice in minuscolo\n", 10), 4000, 12000); len(p) != 1 {
+		t.Errorf("%d", len(p))
+	}
+}
+
+func TestExtractAsksOncePerSectionConcurrently(t *testing.T) {
+	text := "1. PRIMA SEZIONE\n" + strings.Repeat("a\n", 3000) + "2. SECONDA SEZIONE\n" + strings.Repeat("b\n", 3000) + "3. TERZA SEZIONE\n" + strings.Repeat("c\n", 3000)
+	llm := &fakeLLM{reply: []string{replyOf(callPeriod)}}
+	cs, err := (&LLMExtractor{LLM: llm, Chunking: ChunkSection, SectionChars: 4000, Concurrency: 3}).Extract(context.Background(), Input{Text: text, AcademicYear: "2026/27"})
+	if err != nil || len(llm.calls) != 3 || len(cs) != 3 {
+		t.Fatalf("calls %d candidates %d %v", len(llm.calls), len(cs), err)
+	}
+	llm = &fakeLLM{reply: []string{replyOf()}}
+	_, _ = (&LLMExtractor{LLM: llm, Chunking: ChunkWindow, WindowChars: 100}).Extract(context.Background(), Input{Text: strings.Repeat("riga\n\n", 200)})
+	if len(llm.calls) < 5 {
+		t.Errorf("window chunking is still available: %d calls", len(llm.calls))
+	}
+}
+
+// Seen live: the same enrolment window came back as "all", "later_years" and "first_year" in
+// different runs. The fact is the same; the audience is decided by plurality, a tie is "all".
+func TestRunsThatDisagreeOnTheAudienceStillAgreeOnTheFact(t *testing.T) {
+	as := func(aud string) Candidate { c := callTest; c.AppliesTo = aud; return c }
+	run := func(lists ...[]Candidate) Result {
+		res, err := Run(context.Background(), &sequence{lists: lists}, Input{Text: callText(t), AcademicYear: "2026/27", Runs: len(lists)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	res := run([]Candidate{as("first_year")}, []Candidate{as("later_years")}, []Candidate{as("later_years")})
+	if len(res.Rows) != 1 || res.Rows[0].Row.AppliesTo != "later_years" || res.Rows[0].Row.Votes != 3 || res.Counts.Repairs[RepairAudienceVote] != 1 {
+		t.Errorf("plurality: %+v %s", res.Rows, res.Counts)
+	}
+	res = run([]Candidate{as("first_year")}, []Candidate{as("later_years")}, []Candidate{as("italian_title")})
+	if len(res.Rows) != 1 || res.Rows[0].Row.AppliesTo != "all" || res.Counts.Repairs[RepairAudienceTie] != 1 {
+		t.Errorf("a three-way tie is all: %+v %s", res.Rows, res.Counts)
+	}
+	res = run([]Candidate{as("later_years")}, []Candidate{as("later_years")}, []Candidate{as("later_years")})
+	if len(res.Rows) != 1 || res.Rows[0].Row.AppliesTo != "later_years" || len(res.Counts.Repairs) != 0 {
+		t.Errorf("agreement needs no repair: %s", res.Counts)
+	}
+	// a day written as a day in one run and as a cut-off in another is one fact
+	day := as("later_years")
+	cut := day
+	cut.StartsOn = ""
+	res = run([]Candidate{day}, []Candidate{cut}, []Candidate{day})
+	if len(res.Rows) != 1 || res.Rows[0].Row.Votes != 3 {
+		t.Errorf("one fact: %+v", res.Rows)
 	}
 }

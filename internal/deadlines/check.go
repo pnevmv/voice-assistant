@@ -48,6 +48,8 @@ const (
 	RepairExtensionWindow = "extension_as_window" // "prorogato dal X al Y" read as a window
 	RepairPeriodTime      = "period_time_dropped" // a time given for a period
 	RepairRestatedCutoff  = "restated_cutoff"     // a cut-off that restates the end of a period
+	RepairAudienceVote    = "audience_by_vote"    // runs disagreed on applies_to for one fact: the plurality wins
+	RepairAudienceTie     = "audience_tie_all"    // no plurality: the fact is shown for everybody
 	RepairYearInferred    = "year_inferred"       // a date with no year in its quote, the year taken from the context
 )
 

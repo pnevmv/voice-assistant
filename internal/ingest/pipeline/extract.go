@@ -62,7 +62,7 @@ func (p *Pipeline) ExtractPending(ctx context.Context, limit int, st *Stats) err
 }
 
 func (p *Pipeline) extractOne(ctx context.Context, version, doc int64, url, year, text string, published *time.Time, notice bool, st *Stats) error {
-	res, err := deadlines.Run(ctx, p.Extractor, deadlines.Input{URL: url, Text: text, AcademicYear: year, Amending: notice, PublishedAt: published})
+	res, err := deadlines.Run(ctx, p.Extractor, deadlines.Input{URL: url, Text: text, AcademicYear: year, Amending: notice, PublishedAt: published, Runs: p.Votes})
 	if err != nil {
 		st.ExtractionFailed++
 		_, uerr := p.DB.Exec(ctx, `UPDATE document_versions SET deadlines_status = 'failed', deadlines_error = $2 WHERE id = $1`, version, err.Error())

@@ -13,6 +13,8 @@ type Counts struct {
 	Candidates int            // what the model returned
 	Dropped    int            // not stored: event or audience outside the vocabulary, bad date
 	Rows       int            // stored (valid or failed) after dropping restated cut-offs
+	Runs       int            // extraction runs made
+	Unstable   int            // valid rows found in a minority of the runs: not kept
 	Repairs    map[string]int // Repair* kind -> times applied
 	Failed     map[string]int // failure kind -> rows stored but never served
 }
@@ -31,6 +33,8 @@ func (c *Counts) Add(o Counts) {
 	c.Candidates += o.Candidates
 	c.Dropped += o.Dropped
 	c.Rows += o.Rows
+	c.Runs += o.Runs
+	c.Unstable += o.Unstable
 	for k, v := range o.Repairs {
 		c.Repairs[k] += v
 	}
@@ -41,7 +45,7 @@ func (c *Counts) Add(o Counts) {
 
 // String is the one-line report.
 func (c Counts) String() string {
-	return fmt.Sprintf("candidates=%d dropped=%d rows=%d repairs[%s] failed[%s]", c.Candidates, c.Dropped, c.Rows, kv(c.Repairs), kv(c.Failed))
+	return fmt.Sprintf("runs=%d candidates=%d dropped=%d rows=%d unstable=%d repairs[%s] failed[%s]", c.Runs, c.Candidates, c.Dropped, c.Rows, c.Unstable, kv(c.Repairs), kv(c.Failed))
 }
 
 func kv(m map[string]int) string {

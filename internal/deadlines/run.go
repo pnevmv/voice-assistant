@@ -32,39 +32,96 @@ func Run(ctx context.Context, ex Extractor, in Input) (Result, error) {
 	if in.AcademicYear == "" {
 		return Result{Blocked: "the version has no academic year"}, nil
 	}
-	cands, err := ex.Extract(ctx, in)
-	if err != nil {
-		return Result{}, err
-	}
 	src := Source{URL: in.URL, Text: in.Text, AcademicYear: in.AcademicYear, Amending: in.Amending, PublishedAt: in.PublishedAt}
 	res := Result{Unlisted: map[string]int{}, Counts: NewCounts()}
-	res.Counts.Candidates = len(cands)
-	seen := map[string]bool{}
-	for _, c := range cands {
-		v := Check(c, src)
-		for _, r := range v.Repairs {
-			res.Counts.Repairs[r.Kind]++
+	runs := in.Runs
+	if runs < 1 {
+		runs = 1
+	}
+	res.Counts.Runs = runs
+	// Every run is validated on its own. A fact is identified by its event and dates (dedupeKey),
+	// and counted once per run; a row that passes is kept when a majority of the runs found it
+	// (the model is not deterministic: 5 to 13 rows differed from run to run on the long
+	// Medicina call). A row that never passed is kept once, hidden, so that the failure shows.
+	type agg struct {
+		row       Checked
+		votes     int
+		audiences map[string]int // audience -> runs that gave it
+	}
+	byKey := map[string]*agg{}
+	var order []string
+	for r := 0; r < runs; r++ {
+		cands, err := ex.Extract(ctx, in)
+		if err != nil {
+			return Result{}, err
 		}
-		if v.Drop {
-			res.Counts.Dropped++
-		} else if !v.OK() {
-			for _, p := range v.Problems {
-				res.Counts.Failed[problemKind(p)]++
+		res.Counts.Candidates += len(cands)
+		seen := map[string]bool{}
+		for _, c := range cands {
+			v := Check(c, src)
+			for _, rp := range v.Repairs {
+				res.Counts.Repairs[rp.Kind]++
+			}
+			if v.Drop {
+				res.Counts.Dropped++
+				if v.Unlisted {
+					res.Unlisted[c.EventKey]++
+				}
+				res.Dropped = append(res.Dropped, v)
+				continue
+			}
+			if !v.OK() {
+				for _, p := range v.Problems {
+					res.Counts.Failed[problemKind(p)]++
+				}
+			}
+			k := dedupeKey(v.Row)
+			a := byKey[k]
+			if a == nil {
+				a = &agg{row: v}
+				byKey[k] = a
+				order = append(order, k)
+			} else if !a.row.OK() && v.OK() {
+				a.row = v
+			}
+			if v.OK() {
+				if a.audiences == nil {
+					a.audiences = map[string]int{}
+				}
+				if !seen[k+"|"+v.Row.AppliesTo] {
+					seen[k+"|"+v.Row.AppliesTo] = true
+					a.audiences[v.Row.AppliesTo]++
+				}
+				if !seen[k] {
+					seen[k] = true
+					a.votes++
+				}
 			}
 		}
-		if v.Drop {
-			if v.Unlisted {
-				res.Unlisted[c.EventKey]++
+	}
+	need := runs/2 + 1
+	for _, k := range order {
+		a := byKey[k]
+		if a.row.OK() {
+			if a.votes < need {
+				res.Counts.Unstable++
+				continue
 			}
-			res.Dropped = append(res.Dropped, v)
-			continue
+			a.row.Row.Votes, a.row.Row.Runs = a.votes, runs
+			if aud, tie := plurality(a.audiences); aud != a.row.Row.AppliesTo {
+				a.row.Row.AppliesTo = aud
+				if tie {
+					res.Counts.Repairs[RepairAudienceTie]++
+				} else {
+					res.Counts.Repairs[RepairAudienceVote]++
+				}
+			} else if tie {
+				res.Counts.Repairs[RepairAudienceTie]++
+			}
+		} else {
+			a.row.Row.Runs = runs // hidden: no vote
 		}
-		k := dedupeKey(v.Row)
-		if seen[k] {
-			continue
-		}
-		seen[k] = true
-		res.Rows = append(res.Rows, v)
+		res.Rows = append(res.Rows, a.row)
 	}
 	var restated int
 	res.Rows, restated = dropRestatedCutoffs(res.Rows)
@@ -89,12 +146,47 @@ func Run(ctx context.Context, ex Extractor, in Input) (Result, error) {
 			valid = append(valid, r.Row)
 		}
 	}
+	var err error
 	res.Verdict, err = Assess(in.AcademicYear, valid)
 	return res, err
 }
 
+// dedupeKey identifies a FACT: an event on a date or over a period. The audience is not part
+// of it: runs of the model disagree about it for the same date ("all", "later_years",
+// "first_year" seen for the same enrolment window), and a vote on it would throw the fact
+// away. The audience is decided by plurality (plurality), and a single day is the same fact
+// whether written as a cut-off or as a day.
 func dedupeKey(d Deadline) string {
-	return fmt.Sprintf("%s|%s|%s|%s", d.EventKey, d.AppliesTo, isoDay(d.StartsOn), isoDay(d.EndsOn))
+	start := ""
+	if d.StartsOn != nil && d.EndsOn != nil && !d.StartsOn.Equal(*d.EndsOn) {
+		start = isoDay(d.StartsOn)
+	}
+	return fmt.Sprintf("%s|%s|%s", d.EventKey, start, isoDay(d.EndsOn))
+}
+
+// plurality returns the audience most runs gave; a tie goes to "all" (the document makes no
+// distinction): better a date shown for everybody than for the wrong audience.
+func plurality(m map[string]int) (aud string, tie bool) {
+	best := 0
+	var top []string
+	for a, n := range m {
+		switch {
+		case n > best:
+			best, top = n, []string{a}
+		case n == best:
+			top = append(top, a)
+		}
+	}
+	if len(top) == 1 {
+		return top[0], false
+	}
+	sort.Strings(top)
+	for _, a := range top {
+		if a == "all" {
+			return "all", true
+		}
+	}
+	return "all", true
 }
 
 func isoDay(t *time.Time) string {
@@ -110,17 +202,17 @@ func isoDay(t *time.Time) string {
 // termination of the connection on 11 settembre), and two rows for one event would make a
 // Proroga match several rows and replace none. Only rows that passed validation count.
 func dropRestatedCutoffs(rows []Checked) ([]Checked, int) {
-	type key struct{ event, audience, end string }
+	type key struct{ event, end string }
 	periods := map[key]bool{}
 	for _, r := range rows {
 		if r.OK() && r.Row.StartsOn != nil && r.Row.EndsOn != nil && !r.Row.StartsOn.Equal(*r.Row.EndsOn) {
-			periods[key{r.Row.EventKey, r.Row.AppliesTo, isoDay(r.Row.EndsOn)}] = true
+			periods[key{r.Row.EventKey, isoDay(r.Row.EndsOn)}] = true
 		}
 	}
 	out := rows[:0:0]
 	n := 0
 	for _, r := range rows {
-		if r.OK() && r.Row.StartsOn == nil && r.Row.EndsOn != nil && periods[key{r.Row.EventKey, r.Row.AppliesTo, isoDay(r.Row.EndsOn)}] {
+		if r.OK() && r.Row.StartsOn == nil && r.Row.EndsOn != nil && periods[key{r.Row.EventKey, isoDay(r.Row.EndsOn)}] {
 			n++
 			continue
 		}

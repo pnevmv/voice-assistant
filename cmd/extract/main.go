@@ -14,7 +14,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"unipd-voice-assistant/internal/deadlines"
@@ -38,6 +40,8 @@ func run() error {
 	amending := flag.Bool("amending", false, "the document is a notice that amends a call")
 	model := flag.String("model", "extract", "gateway alias to ask")
 	runs := flag.Int("runs", 1, "repeat the extraction this many times (the model is not deterministic) and report each run")
+	votes := flag.Int("votes", 1, "extract this many times per run and keep the rows found in a majority")
+	chunking := flag.String("chunking", "window", "window | section")
 	summary := flag.Bool("summary", false, "print one line per run instead of every row")
 	envFile := flag.String("env", ".env", "env file to load (does not override the environment)")
 	flag.Parse()
@@ -51,7 +55,9 @@ func run() error {
 	defer cancel()
 
 	var text string
+	var published *time.Time
 	if *pdf != "" {
+		published, _ = pdftext.New().Created(ctx, *pdf)
 		pages, err := pdftext.New().Document(ctx, *pdf)
 		if err != nil {
 			return err
@@ -73,13 +79,16 @@ func run() error {
 	for n := 1; n <= *runs; n++ {
 		var in, out int
 		var cost float64
-		ex := &deadlines.LLMExtractor{Model: *model, LLM: client.NewFromEnv("extract"), Usage: func(r client.Response) {
+		var mu sync.Mutex
+		ex := &deadlines.LLMExtractor{Model: *model, LLM: client.NewFromEnv("extract"), Chunking: deadlines.Chunking(*chunking), Usage: func(r client.Response) {
+			mu.Lock()
+			defer mu.Unlock()
 			in += r.Usage.PromptTokens
 			out += r.Usage.CompletionTokens
 			cost += r.Usage.CostUSD
 		}}
 		start := time.Now()
-		res, err := deadlines.Run(ctx, ex, deadlines.Input{URL: *url, Text: text, AcademicYear: *year, Amending: *amending})
+		res, err := deadlines.Run(ctx, ex, deadlines.Input{URL: *url, Text: text, AcademicYear: *year, Amending: *amending, Runs: *votes, PublishedAt: published})
 		if err != nil {
 			fmt.Printf("run %d: error: %v\n", n, err)
 			continue
@@ -97,7 +106,11 @@ func run() error {
 		for i, r := range res.Rows {
 			if _, ok := valid[i]; ok {
 				d := r.Row
-				set[fmt.Sprintf("%s|%s|%s|%s", d.EventKey, d.AppliesTo, fmtDay(d.StartsOn), fmtDay(d.EndsOn))] = true
+				start := "-"
+				if d.StartsOn != nil && d.EndsOn != nil && !d.StartsOn.Equal(*d.EndsOn) {
+					start = fmtDay(d.StartsOn)
+				}
+				set[fmt.Sprintf("%s|%s|%s", d.EventKey, start, fmtDay(d.EndsOn))] = true
 			}
 		}
 		for range res.Verdict.RowHolds {
@@ -111,6 +124,14 @@ func run() error {
 		}
 		fmt.Printf("run %d model=%s %.1fs tokens=%d/%d cost=$%.5f valid=%d held=%d version-held=%v%s\n  %s\n", n, *model, time.Since(start).Seconds(), in, out, cost, len(set), held, res.Verdict.VersionHold != "", stable, res.Counts)
 		if *summary {
+			keys := make([]string, 0, len(set))
+			for k := range set {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				fmt.Println("    " + k)
+			}
 			continue
 		}
 		fmt.Printf("%d row(s), %d dropped, window verdict: %d of %d outside", len(res.Rows), len(res.Dropped), res.Verdict.Bad, res.Verdict.Total)

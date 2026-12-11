@@ -82,12 +82,12 @@ func Save(ctx context.Context, tx pgx.Tx, v Version, res Result, model string) (
 		err := tx.QueryRow(ctx, `INSERT INTO deadlines (version_id, document_id, event, event_key, applies_to, academic_year,
 				starts_on, ends_on, time_of_day, date_text, source_url, source_quote,
 				extraction_model, extraction_prompt_version, quote_verified, date_in_quote, hold_reason,
-				year_inferred, inferred_from, is_current)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::time, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19,
+				year_inferred, inferred_from, extraction_votes, extraction_runs, is_current)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::time, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
 				(SELECT is_current FROM document_versions WHERE id = $1))
 			RETURNING id`,
 			v.ID, v.DocumentID, d.Event, d.EventKey, d.AppliesTo, d.AcademicYear, starts, ends, tod, d.DateText,
-			d.SourceURL, d.SourceQuote, model, PromptVersion, d.QuoteChecked, d.DateInQuote, hold, d.YearInferred, inferred(d.InferredFrom)).Scan(&id)
+			d.SourceURL, d.SourceQuote, model, PromptVersion, d.QuoteChecked, d.DateInQuote, hold, d.YearInferred, inferred(d.InferredFrom), votesOf(d), runsOf(d)).Scan(&id)
 		if err != nil {
 			return rep, err
 		}
@@ -155,4 +155,23 @@ func inferred(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+// votesOf and runsOf: a row that never passed validation has no votes; extraction before the
+// vote existed is one run of one vote.
+func votesOf(d Deadline) int {
+	if d.Runs == 0 {
+		if d.QuoteChecked && d.DateInQuote {
+			return 1
+		}
+		return 0
+	}
+	return d.Votes
+}
+
+func runsOf(d Deadline) int {
+	if d.Runs == 0 {
+		return 1
+	}
+	return d.Runs
 }

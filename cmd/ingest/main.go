@@ -51,6 +51,7 @@ func run() error {
 	offline := flag.Bool("offline", false, "read the PDFs from the cache instead of fetching them")
 	rawDir := flag.String("raw", "data/raw", "where fetched bytes are kept (git-ignored); empty = not kept")
 	model := flag.String("model", "extract", "gateway alias for extraction")
+	votes := flag.Int("votes", 1, "extract each version this many times; a fact must be found in a majority of the runs (1 = no vote; measured to add nothing on one long call, ADR-0015)")
 	extractLimit := flag.Int("extract-limit", 0, "extract from at most this many versions")
 	flag.Parse()
 	if err := platform.LoadDotEnv(*envFile); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -84,7 +85,7 @@ func run() error {
 	if _, err := fmt.Sscanf(cfg.PDF.CurrentYear, "%d/", &start); err != nil {
 		return fmt.Errorf("ingest: pdf.current_year %q: %w", cfg.PDF.CurrentYear, err)
 	}
-	p := &pipeline.Pipeline{DB: pool, Classifier: cl, PDF: pdftext.New(), Model: *model, RawDir: *rawDir, CurrentStart: start,
+	p := &pipeline.Pipeline{DB: pool, Classifier: cl, PDF: pdftext.New(), Model: *model, Votes: *votes, RawDir: *rawDir, CurrentStart: start,
 		PDFEvery: 168 * time.Hour, PageEvery: 24 * time.Hour}
 	if *offline {
 		p.OfflineCache = *cache

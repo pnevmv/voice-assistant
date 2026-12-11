@@ -35,6 +35,8 @@ type Deadline struct {
 	// YearInferred: the year of the date is not written in the quote; InferredFrom names the
 	// context it was inferred from (ADR-0014, decision 11). Such a row is served with a warning.
 	YearInferred bool
+	// Votes and Runs: the row was found, valid, in Votes of Runs extraction runs of its version.
+	Votes, Runs  int
 	InferredFrom []string
 	QuoteChecked bool   // source_quote found verbatim in the version text
 	DateInQuote  bool   // every claimed date appears as a complete date inside the quote
