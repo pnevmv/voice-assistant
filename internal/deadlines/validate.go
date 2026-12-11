@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"time"
 
-	"unipd-voice-assistant/internal/datex"
 	"unipd-voice-assistant/internal/textnorm"
 )
 
@@ -27,7 +26,9 @@ func (v Validation) OK() bool { return v.QuoteVerified && v.DateInQuote && len(v
 //   - The quote must occur verbatim after textnorm.Normalize on both sides — the
 //     same normalisation that produces content_hash.
 //   - Every date the candidate claims (starts_on / ends_on) must appear as a
-//     complete date inside the quote, in any Italian/English/numeric format.
+//     calendar date inside the quote, in any Italian/English/numeric format, and at
+//     least one of them in full, with its year (dateInQuote). The start of a period
+//     may take the year of its end.
 func Validate(c Candidate, versionText string) Validation {
 	var v Validation
 	problem := func(format string, args ...any) { v.Problems = append(v.Problems, fmt.Sprintf(format, args...)) }
@@ -51,12 +52,9 @@ func Validate(c Candidate, versionText string) Validation {
 		problem("ends_on is before starts_on")
 	}
 
-	v.DateInQuote = (v.StartsOn != nil || v.EndsOn != nil)
-	for _, d := range []*time.Time{v.StartsOn, v.EndsOn} {
-		if d != nil && !datex.Contains(c.SourceQuote, *d) {
-			v.DateInQuote = false
-			problem("date %s not found in the quote", d.Format(time.DateOnly))
-		}
+	v.DateInQuote = dateInQuote(c.SourceQuote, v.StartsOn, v.EndsOn)
+	if !v.DateInQuote && (v.StartsOn != nil || v.EndsOn != nil) {
+		problem("the dates %s are not written in the quote", describeDates(v.StartsOn, v.EndsOn))
 	}
 	return v
 }

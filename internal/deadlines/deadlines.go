@@ -32,7 +32,8 @@ type Deadline struct {
 	DateText     string
 	SourceURL    string
 	SourceQuote  string // verbatim from the source; must be a substring of the chunk
-	QuoteChecked bool
+	QuoteChecked bool   // source_quote found verbatim in the version text
+	DateInQuote  bool   // every claimed date appears as a complete date inside the quote
 	ReviewStatus string // unreviewed | confirmed | rejected
 	// HoldReason is why this single row is withheld ("" = none); a held row is never served.
 	HoldReason string
@@ -53,8 +54,9 @@ type Candidate struct {
 	SourceQuote string `json:"source_quote"`
 }
 
-// Extractor runs the extraction prompt over the chunks of one document version.
-// It calls the LLM through the gateway with a JSON schema.
+// Extractor reads the text of one document version and proposes deadlines. It never decides
+// what is served: Run checks every candidate (Check, Validate) and nothing the extractor says is
+// trusted. The LLM implementation is LLMExtractor.
 type Extractor interface {
-	Extract(ctx context.Context, versionID int64) ([]Candidate, error)
+	Extract(ctx context.Context, in Input) ([]Candidate, error)
 }

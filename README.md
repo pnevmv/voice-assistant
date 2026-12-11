@@ -118,6 +118,9 @@ go run ./cmd/discover -pdf-report data/snapshots/<date> [-pdf-list current_call|
 # Fetches the current-year calls once (polite fetcher) into data/pdfcache; -offline re-runs from the cache.
 go run ./cmd/pdfheadings -snapshot data/snapshots/<date> [-list call|notice|unknown|review|amend|spaced|failed]
 
+# Try deadline extraction on one document (needs the gateway: make run-gateway)
+go run ./cmd/extract -pdf data/pdfcache/<id>.pdf -year 2026/27 [-amending]
+
 # What waits for a person? Medium/conflicting years, held versions and rows, unresolved notices (needs the DB: make up migrate)
 go run ./cmd/review list [-kind version|amendment|deadline]
 go run ./cmd/review show -kind version -id 12
@@ -151,6 +154,7 @@ internal/ingest/htmlmain          main-content extractor for HTML pages (text fo
 internal/ingest/pdfscope          which linked PDFs are ingested (current-year calls, amending notices, scholarship documents); heading type/year, year evidence, notice-to-call linking (ADR-0014)
 cmd/discover                      review the crawl scope (`-sitemap-dir <dir> -list 50`), take snapshots (`-live -snapshot <dir> -content`), compare them (`-diff old new`) and classify the linked PDFs offline (`-pdf-report <snapshot dir>`)
 cmd/pdfheadings                   detect type, year (and its evidence) of the linked calls and notices from their first pages, and link notices to the calls they amend (fetches into data/pdfcache; `-offline` re-runs from the cache)
+cmd/extract                       run deadline extraction on one document through the gateway and print every row with its status (no database; ADR-0015)
 cmd/review                        review queue and decisions (ADR-0014, decision 10): approve, reject or override a year, a held row, an amendment link; stored with reviewer and reason
 cmd/fetchprobe                    try the fetcher on real URLs (`go run ./cmd/fetchprobe <url>`; needs CRAWLER_CONTACT in .env)
 migrations/               goose SQL migrations

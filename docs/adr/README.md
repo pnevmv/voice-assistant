@@ -18,3 +18,4 @@ Short, numbered, immutable once accepted (supersede instead of editing). Format:
 | [0012](0012-hand-written-metrics.md) | Hand-written Prometheus text metrics for the gateway (instead of client_golang) | Accepted |
 | [0013](0013-fetcher-policy.md) | Fetcher policy: gates on every hop, one request per host, robots backoff, Retry-After, size cap, contact required | Accepted |
 | [0014](0014-url-discovery.md) | URL discovery: slug-pattern scope, sitemap plus link-following, lastmod as change signal | Accepted |
+| [0015](0015-deadline-extraction.md) | Deadline extraction: event vocabulary, model proposes and validator decides, deterministic repairs | Accepted |
