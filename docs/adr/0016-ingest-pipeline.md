@@ -1,0 +1,22 @@
+# ADR-0016: The ingestion pipeline: persisted versions, gated extraction, nothing created twice
+
+**Status:** Accepted (2026-12-11). Implements ADR-0010 for PDFs (calls and amending notices) and pages; builds on ADR-0013, ADR-0014, ADR-0015.
+
+## Decisions
+
+1. **One package, three steps, each runnable alone** (`internal/ingest/pipeline`, `cmd/ingest -steps fetch,link,extract`): *fetch* (`IngestPDF`, `IngestPage`) reads or fetches a file, parses it and stores a version; *link* (`LinkAmendments`) links every amending notice to its call; *extract* (`ExtractPending`) extracts the deadlines of the versions that are waiting for it. Each step works from what the database holds, so a step can be rerun after a reviewer has decided something, without fetching again.
+2. **A run over unchanged content creates nothing.** A URL is fetched only when `crawl_urls.next_fetch_at` has passed (a week for a known PDF, a day for a page), with the stored `ETag`/`Last-Modified` (a 304 is recorded as `not_modified`). A fetched file whose normalised text has the same `content_hash` as the document's current version creates **no version** (`AddVersion` returns `created=false`); content a document has had before (a page that was reverted) brings its old version back instead of duplicating it. Verified on the 2026-12-10 baseline: the first run over the 161 current calls and notices created 161 versions, the second 0 (161 unchanged). A failure backs the URL off (the interval doubles per consecutive failure, up to a week); a 404/410 marks it `gone`.
+3. **Promotion is immediate, for now.** A new version becomes the current one in the transaction that stores it, and the previous version's deadline rows stop being current (`servable_deadlines` stops serving them in the same transaction). ADR-0010's promotion after indexing arrives with the indexer; until then nothing is indexed, so nothing can be served from a half-promoted version.
+4. **What a version remembers** (so extraction can run later): the year, its source signals, confidence and evidence (heading line, every signal) — ADR-0014 decision 7; the language; the text of every page joined by form feeds; `deadlines_blockers` — why deadlines are **not** extracted for reasons no review of the year can lift (not a call, not Italian, not the current year, no text layer): the version is `skipped` and never extracted from; and `deadlines_status = 'pending'` otherwise. The trust in the year is **not** a blocker: a version whose year is on one signal or in conflict stays `pending` and is extracted by the next run after a reviewer approves or overrides it (`cmd/review`). A year older than the current one is never extracted from, whatever a reviewer decided.
+5. **Order matters in extraction.** Calls are extracted before the notices that amend them, because a notice's rows are linked to the call's rows when they are saved (ADR-0014 decision 8, ADR-0015 decision 5). A version that failed is retried on the next run; a version with a row a reviewer decided is never extracted again from scratch.
+6. **Links are computed from the database, not from the run.** `LinkAmendments` reads the current PDF versions back (link texts and linking pages are stored on the document), re-derives heading and year, and links; so a run that fetched three documents still links against every call. A link a reviewer decided keeps the reviewer's target and status; its candidates and reasons are refreshed.
+7. **Pages are stored, not extracted from.** HTML pages become versions (`htmlmain` text, `deadlines_blockers` says "a web page is not a source of deadlines"); chunking and indexing are the indexer's (not built).
+8. **Everything is recorded in `crawl_jobs`** (steps, class, counts) and `crawl_urls` (state, status, validators, failures, next fetch).
+
+## Baseline run (2026-12-10 snapshot, PDFs from the local cache)
+161 versions; year high 97 (60 extractable, 37 blocked: English or not a call), medium 64 (37 waiting for review, 27 blocked); 4 notice links (1 resolved, as measured in ADR-0014); 64 items in the review queue.
+
+## Not done
+- The scheduler (a loop that runs the steps on the recrawl intervals), sitemap-driven discovery inside the run (the run takes the links of a snapshot), IT/EN `translation_of` linking in the store, chunking and the indexer worker, the manual-ingestion fallback.
+- A lastmod check to skip page fetches (needs a second snapshot; ADR-0014 decision 4).
+- Raw files are kept under `data/raw` by content hash; no retention policy yet.
