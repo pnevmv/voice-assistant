@@ -36,6 +36,9 @@ func run() error {
 	url := flag.String("url", "", "the document's URL (cited as source_url)")
 	year := flag.String("year", "", "the academic year of the document, e.g. 2026/27 (required)")
 	amending := flag.Bool("amending", false, "the document is a notice that amends a call")
+	model := flag.String("model", "extract", "gateway alias to ask")
+	runs := flag.Int("runs", 1, "repeat the extraction this many times (the model is not deterministic) and report each run")
+	summary := flag.Bool("summary", false, "print one line per run instead of every row")
 	envFile := flag.String("env", ".env", "env file to load (does not override the environment)")
 	flag.Parse()
 	if (*pdf == "") == (*txt == "") || *year == "" {
@@ -66,48 +69,87 @@ func run() error {
 		text = string(b)
 	}
 
-	var in, out int
-	var cost float64
-	ex := &deadlines.LLMExtractor{LLM: client.NewFromEnv("extract"), Usage: func(r client.Response) {
-		in += r.Usage.PromptTokens
-		out += r.Usage.CompletionTokens
-		cost += r.Usage.CostUSD
-	}}
-	res, err := deadlines.Run(ctx, ex, deadlines.Input{URL: *url, Text: text, AcademicYear: *year, Amending: *amending})
-	if err != nil {
-		return err
-	}
-	if res.Blocked != "" {
-		fmt.Println("blocked:", res.Blocked)
-		return nil
-	}
-	fmt.Println("counts:", res.Counts)
-	fmt.Printf("%d row(s), %d dropped, window verdict: %d of %d outside", len(res.Rows), len(res.Dropped), res.Verdict.Bad, res.Verdict.Total)
-	if res.Verdict.VersionHold != "" {
-		fmt.Print(" → VERSION HELD: " + res.Verdict.VersionHold)
-	}
-	fmt.Println()
-	valid := map[int]int{}
-	for k, i := range res.ValidRows {
-		valid[i] = k
-	}
-	for i, r := range res.Rows {
-		status := "ok"
-		if k, ok := valid[i]; ok {
-			if reason, held := res.Verdict.RowHolds[k]; held {
-				status = "HELD: " + reason
-			}
-		} else {
-			status = "FAILED: " + strings.Join(r.Problems, "; ")
+	var first map[string]bool
+	for n := 1; n <= *runs; n++ {
+		var in, out int
+		var cost float64
+		ex := &deadlines.LLMExtractor{Model: *model, LLM: client.NewFromEnv("extract"), Usage: func(r client.Response) {
+			in += r.Usage.PromptTokens
+			out += r.Usage.CompletionTokens
+			cost += r.Usage.CostUSD
+		}}
+		start := time.Now()
+		res, err := deadlines.Run(ctx, ex, deadlines.Input{URL: *url, Text: text, AcademicYear: *year, Amending: *amending})
+		if err != nil {
+			fmt.Printf("run %d: error: %v\n", n, err)
+			continue
 		}
-		d := r.Row
-		fmt.Printf("\n%-22s %-13s %s..%s %s [%s]\n  date_text: %s\n  quote: %s\n", d.EventKey, d.AppliesTo, fmtDay(d.StartsOn), fmtDay(d.EndsOn), d.TimeOfDay, status, d.DateText, d.SourceQuote)
+		if res.Blocked != "" {
+			fmt.Println("blocked:", res.Blocked)
+			return nil
+		}
+		set := map[string]bool{}
+		held := 0
+		valid := map[int]int{}
+		for k, i := range res.ValidRows {
+			valid[i] = k
+		}
+		for i, r := range res.Rows {
+			if _, ok := valid[i]; ok {
+				d := r.Row
+				set[fmt.Sprintf("%s|%s|%s|%s", d.EventKey, d.AppliesTo, fmtDay(d.StartsOn), fmtDay(d.EndsOn))] = true
+			}
+		}
+		for range res.Verdict.RowHolds {
+			held++
+		}
+		stable := ""
+		if n == 1 {
+			first = set
+		} else {
+			stable = fmt.Sprintf(" differs-from-run-1=%d", symDiff(first, set))
+		}
+		fmt.Printf("run %d model=%s %.1fs tokens=%d/%d cost=$%.5f valid=%d held=%d version-held=%v%s\n  %s\n", n, *model, time.Since(start).Seconds(), in, out, cost, len(set), held, res.Verdict.VersionHold != "", stable, res.Counts)
+		if *summary {
+			continue
+		}
+		fmt.Printf("%d row(s), %d dropped, window verdict: %d of %d outside", len(res.Rows), len(res.Dropped), res.Verdict.Bad, res.Verdict.Total)
+		if res.Verdict.VersionHold != "" {
+			fmt.Print(" → VERSION HELD: " + res.Verdict.VersionHold)
+		}
+		fmt.Println()
+		for i, r := range res.Rows {
+			status := "ok"
+			if k, ok := valid[i]; ok {
+				if reason, h := res.Verdict.RowHolds[k]; h {
+					status = "HELD: " + reason
+				}
+			} else {
+				status = "FAILED: " + strings.Join(r.Problems, "; ")
+			}
+			d := r.Row
+			fmt.Printf("\n%-22s %-13s %s..%s %s [%s]\n  date_text: %s\n  quote: %s\n", d.EventKey, d.AppliesTo, fmtDay(d.StartsOn), fmtDay(d.EndsOn), d.TimeOfDay, status, d.DateText, d.SourceQuote)
+		}
+		for _, d := range res.Dropped {
+			fmt.Printf("\nDROPPED %s %s: %s\n", d.Row.EventKey, d.Row.DateText, strings.Join(d.Problems, "; "))
+		}
 	}
-	for _, d := range res.Dropped {
-		fmt.Printf("\nDROPPED %s %s: %s\n", d.Row.EventKey, d.Row.DateText, strings.Join(d.Problems, "; "))
-	}
-	fmt.Printf("\nusage: %d in, %d out, $%.5f\n", in, out, cost)
 	return nil
+}
+
+func symDiff(a, b map[string]bool) int {
+	n := 0
+	for k := range a {
+		if !b[k] {
+			n++
+		}
+	}
+	for k := range b {
+		if !a[k] {
+			n++
+		}
+	}
+	return n
 }
 
 func fmtDay(t *time.Time) string {
