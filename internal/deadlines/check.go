@@ -3,6 +3,7 @@ package deadlines
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +33,9 @@ type Checked struct {
 	// the vocabulary, so that a real gap in it shows.
 	Drop     bool
 	Unlisted bool
+	// PubOnlyRefused: the year could be inferred only from the PDF creation date, which no
+	// other signal corroborates: the row stays hidden (ADR-0014, decision 11).
+	PubOnlyRefused bool
 }
 
 // OK is true when nothing failed: the row may be served (subject to the version's year
@@ -129,7 +133,9 @@ func Check(c Candidate, src Source) Checked {
 	out.Problems = append(out.Problems, v.Problems...)
 	quote := textnorm.Normalize(out.Row.SourceQuote)
 	if out.Row.QuoteChecked && !out.Row.DateInQuote {
-		if inf, ok := inferFor(c.SourceQuote, src, starts, ends); ok {
+		inf, ok, refused := inferFor(c.SourceQuote, src, starts, ends)
+		out.PubOnlyRefused = refused
+		if ok {
 			out.Row.DateInQuote, out.Row.YearInferred, out.Row.InferredFrom = true, true, inf.From
 			out.Problems = dropProblem(out.Problems, "not written in the quote")
 			out.Repairs = append(out.Repairs, Repair{RepairYearInferred, "year inferred from " + strings.Join(inf.From, ", ")})
@@ -213,7 +219,7 @@ func describeDates(starts, ends *time.Time) string {
 // inferFor infers the year of the claimed dates whose quote gives none (infer.go). Every claimed
 // date must be written in the quote, with its year or without; the year of a date without
 // one must be the one the context leaves as the only candidate, and equal to the claim.
-func inferFor(quote string, src Source, starts, ends *time.Time) (Inferred, bool) {
+func inferFor(quote string, src Source, starts, ends *time.Time) (inf Inferred, ok, pubOnlyRefused bool) {
 	var none Inferred
 	var lessS, lessE *time.Time
 	for i, t := range []*time.Time{starts, ends} {
@@ -230,23 +236,32 @@ func inferFor(quote string, src Source, starts, ends *time.Time) (Inferred, bool
 				lessE = t
 			}
 		default:
-			return none, false
+			return none, false, false
 		}
 	}
 	if lessS == nil && lessE == nil {
-		return none, false
+		return none, false, false
 	}
-	inf, ok := inferYears(src.Text, quote, src.AcademicYear, src.PublishedAt, lessS, lessE)
+	inf, ok = inferYears(src.Text, quote, src.AcademicYear, src.PublishedAt, lessS, lessE)
 	if !ok {
-		return none, false
+		return none, false, false
 	}
 	if lessS != nil && inf.Starts != lessS.Year() {
-		return none, false
+		return none, false, false
 	}
 	if lessE != nil && inf.Ends != lessE.Year() {
-		return none, false
+		return none, false, false
 	}
-	return inf, true
+	// The creation date alone is the weakest signal (a file re-saved long after it was
+	// published gives a wrong window): it is served only if the year of the creation date agrees
+	// with another signal, the "2026_" prefix of the file name or the upload folder.
+	if len(inf.From) == 1 && strings.HasPrefix(inf.From[0], "publication=") {
+		if !corroborated(src.URL, src.PublishedAt) {
+			return none, false, true
+		}
+		inf.From = append(inf.From, "corroborated_by="+strings.Join(corroboratingSources(src.URL, src.PublishedAt), "+"))
+	}
+	return inf, true, false
 }
 
 func dropProblem(ps []string, contains string) []string {
@@ -258,3 +273,26 @@ func dropProblem(ps []string, contains string) []string {
 	}
 	return out
 }
+
+var (
+	prefixYearRe = regexp.MustCompile(`/(\d{4})_[^/]*$`)
+	folderYearRe = regexp.MustCompile(`/(\d{4})-\d{2}/`)
+)
+
+// corroboratingSources lists the signals of the URL that agree with the year of the creation
+// date: name_prefix (".../2026_Bando....pdf") and upload_folder (".../files/2026-06/...").
+func corroboratingSources(url string, pub *time.Time) []string {
+	if pub == nil {
+		return nil
+	}
+	var out []string
+	if m := prefixYearRe.FindStringSubmatch(url); m != nil && m[1] == strconv.Itoa(pub.Year()) {
+		out = append(out, "name_prefix")
+	}
+	if m := folderYearRe.FindStringSubmatch(url); m != nil && m[1] == strconv.Itoa(pub.Year()) {
+		out = append(out, "upload_folder")
+	}
+	return out
+}
+
+func corroborated(url string, pub *time.Time) bool { return len(corroboratingSources(url, pub)) > 0 }

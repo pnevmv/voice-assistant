@@ -62,6 +62,9 @@ func Run(ctx context.Context, ex Extractor, in Input) (Result, error) {
 			for _, rp := range v.Repairs {
 				res.Counts.Repairs[rp.Kind]++
 			}
+			if v.PubOnlyRefused {
+				res.Counts.PubOnly++
+			}
 			if v.Drop {
 				res.Counts.Dropped++
 				if v.Unlisted {
