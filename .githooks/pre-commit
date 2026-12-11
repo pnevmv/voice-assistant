@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Blocks a commit when `make lint test` fails. Enabled by `make hooks`
+# (git config core.hooksPath .githooks). Source .env first so the Postgres tests run.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+if [ -f .env ]; then set -a; . ./.env; set +a; fi
+echo "pre-commit: make lint test"
+if ! make lint test; then
+  echo "pre-commit: lint or tests failed; the commit is blocked (fix it, or bypass once with --no-verify)" >&2
+  exit 1
+fi

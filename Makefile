@@ -18,6 +18,10 @@ DATABASE_URL ?= postgres://unipd:unipd@localhost:5432/unipd?sslmode=disable
 help: ## Show targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-16s %s\n",$$1,$$2}'
 
+.PHONY: hooks
+hooks: ## Enable the pre-commit hook (runs make lint test; blocks the commit on failure)
+	git config core.hooksPath .githooks
+
 .PHONY: build test lint fmt tidy
 build: ## Build all services into ./bin
 	@mkdir -p bin && for s in $(SERVICES); do go build -o bin/$$s ./cmd/$$s || exit 1; done

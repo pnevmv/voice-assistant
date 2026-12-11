@@ -118,6 +118,9 @@ go run ./cmd/discover -pdf-report data/snapshots/<date> [-pdf-list current_call|
 # Fetches the current-year calls once (polite fetcher) into data/pdfcache; -offline re-runs from the cache.
 go run ./cmd/pdfheadings -snapshot data/snapshots/<date> [-list call|notice|unknown|review|amend|spaced|failed]
 
+# Enable the pre-commit hook once per clone: it runs `make lint test` and blocks a failing commit
+make hooks
+
 # Run the pipeline once: fetch (or -offline from the cache), store versions, link notices, extract deadlines (ADR-0016)
 go run ./cmd/ingest -snapshot data/snapshots/<date> [-steps fetch,link,extract] [-offline] [-limit N] [-only <text of a URL>]
 
