@@ -66,7 +66,7 @@ func run() error {
 	limit := flag.Int("limit", 0, "with -content: stop after this many pages (development)")
 	aliases := flag.Bool("aliases", false, "fetch the URLs given as arguments and group those that are one document (needs -sitemap-dir or -live to know which are in the sitemap)")
 	pdfReport := flag.String("pdf-report", "", "classify the PDFs linked from this snapshot directory by the pdf: policy of the config (offline)")
-	pdfList := flag.String("pdf-list", "", "with -pdf-report: also list the files of this class (current_call|archived|form|other) or \"low\" for low-confidence ones")
+	pdfList := flag.String("pdf-list", "", "with -pdf-report: also list the files of this class (current_call|current_notice|archived|form|other) or \"low\" for low-confidence ones")
 	diff := flag.Bool("diff", false, "compare two snapshot directories given as arguments (old new)")
 	flag.Parse()
 
@@ -474,7 +474,7 @@ func runPDFReport(cfgPath, snapDir, list string) error {
 	sum := pdfscope.Summarise(results)
 	fmt.Printf("PDF links in %s: %d distinct (%d on hosts outside the crawl scope, not classified)\nclassified: %d, policy year %s\n\n", snapDir, len(links), outOfScope, sum.Total, cfg.PDF.CurrentYear)
 	fmt.Println("class            files   action taken")
-	for _, c := range []pdfscope.Class{pdfscope.ClassCurrentCall, pdfscope.ClassArchived, pdfscope.ClassForm, pdfscope.ClassOther} {
+	for _, c := range []pdfscope.Class{pdfscope.ClassCurrentCall, pdfscope.ClassCurrentNotice, pdfscope.ClassArchived, pdfscope.ClassForm, pdfscope.ClassOther} {
 		act := map[pdfscope.Action]int{}
 		for _, r := range results {
 			if r.Class == c {

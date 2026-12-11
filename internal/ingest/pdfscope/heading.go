@@ -37,9 +37,37 @@ const (
 	YearCalendar YearKind = "calendar" // 2026 (from January to December)
 )
 
+// NoticeKind says what a notice does. An extension, a correction or an update AMENDS a
+// call: its dates replace the call's dates, so it is a deadline source and must be linked
+// to the call it amends (amend.go). Instructions, confirmations and communications do not
+// replace a date.
+type NoticeKind string
+
+const (
+	NoticeNone          NoticeKind = ""
+	NoticeExtension     NoticeKind = "extension"     // Proroga
+	NoticeCorrection    NoticeKind = "correction"    // Rettifica
+	NoticeUpdate        NoticeKind = "update"        // Aggiornamento (e.g. vacant places)
+	NoticeInstructions  NoticeKind = "instructions"  // Istruzioni / Instructions
+	NoticeConfirmation  NoticeKind = "confirmation"  // Conferma
+	NoticeCommunication NoticeKind = "communication" // Comunicazione
+)
+
+// Amending reports whether a notice replaces dates of a call.
+func (k NoticeKind) Amending() bool {
+	return k == NoticeExtension || k == NoticeCorrection || k == NoticeUpdate
+}
+
 // Heading is what the first page says about the document.
 type Heading struct {
-	Type         Kind     // call, rule, results, form, guide; KindUnknown if the heading is not recognised
+	Type   Kind       // call, notice, rule, results, form, guide; KindUnknown if the heading is not recognised
+	Notice NoticeKind // for Type == KindNotice: what the notice does
+	// Extended is the title plus the lines after it, up to 12 non-empty lines, past blank
+	// lines, stopping at a table-of-contents line, an article or the first words of the body.
+	// pdftotext often puts the course name in a separate block after a blank line, so the
+	// Title alone can be cut short; comparing notices with calls uses Extended.
+	Extended     string
+	Title        string   // the heading block as extracted (lines joined by a space); empty if none; a letter-spaced title stays letter-spaced
 	Compact      string   // the heading with spaces and punctuation removed, for matching
 	Line         int      // position of the keyword line among the non-empty lines of the page (1 = first); a deep one is less trustworthy
 	LetterSpaced bool     // the heading is letter-spaced in the extracted text; its word breaks are lost
@@ -123,19 +151,23 @@ func IsLetterSpaced(line string) bool {
 var headingStarts = []struct {
 	prefix string
 	kind   Kind
+	notice NoticeKind
 }{
 	// calls: Italian "Bando di ammissione", "Avviso di ammissione", "Concorso per
 	// l'assegnazione delle borse"; English "Call for admission", "Call of admission",
 	// "Competition for the award of ...".
-	{"bando", KindCall}, {"avviso", KindCall}, {"concorso", KindCall},
-	{"callfor", KindCall}, {"callof", KindCall}, {"competitionfor", KindCall},
-	// notices and instructions: not calls, but they can carry dates.
-	{"istruzioni", KindNotice}, {"instructions", KindNotice}, {"conferma", KindNotice},
-	{"confirmation", KindNotice}, {"comunicazione", KindNotice},
-	{"proroga", KindNotice}, {"rettifica", KindNotice}, {"aggiornamento", KindNotice},
-	{"extensionof", KindNotice}, {"correction", KindNotice},
-	{"decreto", KindRule}, {"regolamento", KindRule}, {"circolare", KindRule},
-	{"graduatoria", KindResults}, {"modulo", KindForm},
+	{"bando", KindCall, ""}, {"avviso", KindCall, ""}, {"concorso", KindCall, ""},
+	{"callfor", KindCall, ""}, {"callof", KindCall, ""}, {"competitionfor", KindCall, ""},
+	// notices: not calls, but they can carry dates. An extension, a correction or an
+	// update amends a call.
+	{"istruzioni", KindNotice, NoticeInstructions}, {"instructions", KindNotice, NoticeInstructions},
+	{"conferma", KindNotice, NoticeConfirmation}, {"confirmation", KindNotice, NoticeConfirmation},
+	{"comunicazione", KindNotice, NoticeCommunication},
+	{"proroga", KindNotice, NoticeExtension}, {"extensionof", KindNotice, NoticeExtension},
+	{"rettifica", KindNotice, NoticeCorrection}, {"correction", KindNotice, NoticeCorrection},
+	{"aggiornamento", KindNotice, NoticeUpdate},
+	{"decreto", KindRule, ""}, {"regolamento", KindRule, ""}, {"circolare", KindRule, ""},
+	{"graduatoria", KindResults, ""}, {"modulo", KindForm, ""},
 }
 
 // maxHeadingLine: a heading keyword must be among the first 12 non-empty lines of the
@@ -148,7 +180,10 @@ const maxHeadingLine = 12
 // yearLookBack: how many non-empty lines above the keyword line are searched for the year.
 const yearLookBack = 8
 
-var tocOrArticle = regexp.MustCompile(`(?i)^\s*(art\.?\s*\d|premesse|indice|sommario)|\.{4,}`)
+// tocOrArticle ends a heading block: a table-of-contents line, an article, or the first
+// words of the body. Notices often run straight from the title into "Visto il Bando ...",
+// "Preso atto ...", "Si rende noto che ...", with no blank line between.
+var tocOrArticle = regexp.MustCompile(`(?i)^\s*(art\.?\s*\d|premesse|indice|sommario|visto\b|vista\b|preso atto|si rende noto|con il presente|ai sensi|attenzione|premesso|tenuto conto)|\.{4,}`)
 
 // ReadHeading finds the heading in the text of the first page: the first line,
 // among the first 12 non-empty ones (maxHeadingLine), whose compact form starts with a document-type
@@ -169,7 +204,7 @@ func ReadHeading(firstPage string) Heading {
 		c := Compact(l)
 		for _, hs := range headingStarts {
 			if strings.HasPrefix(c, hs.prefix) {
-				start, h.Type, startSeen = i, hs.kind, seen
+				start, h.Type, h.Notice, startSeen = i, hs.kind, hs.notice, seen
 				break
 			}
 		}
@@ -201,6 +236,19 @@ func ReadHeading(firstPage string) Heading {
 		}
 		block = append(block, l)
 	}
+	h.Title = strings.Join(block, " ")
+	var ext []string
+	for i := start; i < len(lines) && len(ext) < 12; i++ {
+		l := strings.TrimSpace(lines[i])
+		if l == "" {
+			continue
+		}
+		if i > start && tocOrArticle.MatchString(l) {
+			break
+		}
+		ext = append(ext, l)
+	}
+	h.Extended = strings.Join(ext, " ")
 	h.Compact = Compact(strings.Join(append(before, block...), " "))
 	readYear(&h)
 	return h
@@ -312,9 +360,11 @@ func EligibilityYears(text string) []string {
 // that was made before the download.
 type ParsedCheck struct {
 	Heading          Heading
-	Lang             string // from the parsed text
-	AcademicYear     string // stated or mapped; "" if the heading has none
-	Current          bool   // the academic year is the current one or later
+	Year             YearEvidence // the year and why; AcademicYear is Year.Year
+	Amending         bool         // a notice that replaces dates of a call (see amend.go)
+	Lang             string       // from the parsed text
+	AcademicYear     string       // stated or mapped; "" if the heading has none
+	Current          bool         // the academic year is the current one or later
 	DeadlinesAllowed bool
 	Notes            []string // why deadline extraction is blocked
 	// NeedsReview: two things the rules cannot reconcile (the heading's two kinds of year,
@@ -338,22 +388,29 @@ type ParsedCheck struct {
 // download, nothing is guessed: deadlines are not extracted and the reason is given.
 func (c *Classifier) CheckParsed(r Result, text string) ParsedCheck {
 	h := ReadHeading(text)
-	pc := ParsedCheck{Heading: h, Lang: DetectLanguage(text), AcademicYear: h.AcademicYear}
+	ev := c.YearEvidence(r, h)
+	pc := ParsedCheck{Heading: h, Year: ev, Lang: DetectLanguage(text), AcademicYear: ev.Year, Amending: h.Type == KindNotice && h.Notice.Amending()}
 	no := func(format string, a ...any) { pc.Notes = append(pc.Notes, fmt.Sprintf(format, a...)) }
 	review := func(format string, a ...any) {
 		pc.NeedsReview = true
 		no(format, a...)
 	}
 
-	if h.AcademicYear != "" {
-		if start, err := strconv.Atoi(h.AcademicYear[:4]); err == nil {
+	if ev.Year != "" {
+		if start, err := strconv.Atoi(ev.Year[:4]); err == nil {
 			pc.Current = start >= c.currentStart
 		}
 	}
 	if r.Action != ActionIngest {
 		no("the scope rule does not ingest this file (%s)", r.Reason)
 	}
-	if h.Type != KindCall {
+	// Deadlines come from calls, and from the notices that amend them: a notice's dates
+	// replace the call's, so ignoring it would serve a superseded date.
+	switch {
+	case h.Type == KindCall, pc.Amending:
+	case h.Type == KindNotice:
+		no("the heading is a notice that does not amend a call (%s)", h.Notice)
+	default:
 		no("the heading is not a call (type %q)", h.Type)
 	}
 	if pc.Lang != "it" {
@@ -362,13 +419,14 @@ func (c *Classifier) CheckParsed(r Result, text string) ParsedCheck {
 	switch {
 	case h.Conflict != "":
 		review("%s", h.Conflict)
-	case h.AcademicYear == "":
-		no("the heading states no year")
+	case ev.Confidence == YearConflict:
+		review("%s", ev.Reason)
+	case ev.Confidence == YearMedium:
+		review("the year %s rests on one signal only: %s", ev.Year, ev.Reason)
+	case ev.Year == "":
+		no("no year: %s", ev.Reason)
 	case !pc.Current:
-		no("the heading is for %s, before %s", h.AcademicYear, c.currentYear)
-	}
-	if r.Year != "" && h.AcademicYear != "" && r.Year != h.AcademicYear {
-		review("the file name says %s but the heading says %s", r.Year, h.AcademicYear)
+		no("the year is %s, before %s", ev.Year, c.currentYear)
 	}
 	if h.YearKind == YearCalendar {
 		// The mapping calendar year -> academic year was verified on one document (the 2026
@@ -386,6 +444,15 @@ func (c *Classifier) CheckParsed(r Result, text string) ParsedCheck {
 	}
 	pc.DeadlinesAllowed = len(pc.Notes) == 0
 	return pc
+}
+
+// Hold returns the reason to store in document_versions.deadline_hold when deadline
+// extraction is not allowed ("" when it is): every blocking note, in order.
+func (pc ParsedCheck) Hold() string {
+	if pc.DeadlinesAllowed {
+		return ""
+	}
+	return strings.Join(pc.Notes, "; ")
 }
 
 // TypeCounts counts checked documents by detected type. Unknown is the number of

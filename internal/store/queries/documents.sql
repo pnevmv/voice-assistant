@@ -2,7 +2,7 @@
 SELECT * FROM documents WHERE canonical_url = $1;
 
 -- name: ListServableDeadlines :many
--- The only read path for deadline answers. servable_deadlines (migration 00008)
+-- The only read path for deadline answers. servable_deadlines (migrations 00008 and 00012)
 -- is the single definition of "may be shown": is_current AND quote_verified AND
 -- date_in_quote AND review_status <> 'rejected'. Never query `deadlines` directly
 -- for serving.

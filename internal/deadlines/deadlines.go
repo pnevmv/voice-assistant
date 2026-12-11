@@ -18,6 +18,8 @@ import (
 // DateText is the date exactly as written in the source ("entro il 30 aprile 2027, ore 12:00").
 type Deadline struct {
 	ID           int64
+	DocumentID   int64  // the document the row was extracted from
+	SupersedesID *int64 // the row of an amended call that this row replaces (ADR-0014, decision 8)
 	VersionID    int64
 	ChunkID      *int64
 	Event        string // human-readable: "Scadenza domanda borsa di studio"
@@ -32,6 +34,11 @@ type Deadline struct {
 	SourceQuote  string // verbatim from the source; must be a substring of the chunk
 	QuoteChecked bool
 	ReviewStatus string // unreviewed | confirmed | rejected
+	// HoldReason is why this single row is withheld ("" = none); a held row is never served.
+	HoldReason string
+	// InconsistentDocument: another row of the same version is held and unreviewed, so this
+	// row is served with InconsistentDateWarning (servable_deadlines.inconsistent_document).
+	InconsistentDocument bool
 }
 
 // Candidate is what the LLM returns before validation and persistence.

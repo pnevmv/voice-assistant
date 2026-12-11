@@ -39,6 +39,7 @@ type row struct {
 	file  string
 	pc    pdfscope.ParsedCheck
 	first string
+	text  string // up to three pages: language, eligibility years, references
 	err   error
 }
 
@@ -47,10 +48,10 @@ func run() error {
 	envFile := flag.String("env", ".env", "env file to load (does not override the environment)")
 	snapDir := flag.String("snapshot", "", "snapshot directory whose pages link to the PDFs (required)")
 	cache := flag.String("cache", "data/pdfcache", "directory the PDFs are cached in (git-ignored)")
-	class := flag.String("class", "current_call", "scope class to examine (current_call|other|...)")
+	class := flag.String("class", "current_call,current_notice", "comma-separated scope classes to examine")
 	offline := flag.Bool("offline", false, "use only the cache; fetch nothing")
 	limit := flag.Int("limit", 0, "examine at most this many files (development)")
-	list := flag.String("list", "", "also list the files of this detected type (call|notice|rule|results|form|guide|unknown) or \"review\" for those flagged for review")
+	list := flag.String("list", "", "also list the files of this detected type (call|notice|rule|results|form|guide|unknown), \"review\" for those flagged for review, \"amend\" for the amendment links")
 	flag.Parse()
 	if *snapDir == "" {
 		return errors.New("-snapshot is required")
@@ -79,7 +80,7 @@ func run() error {
 		if !scope.Check(l.URL).In {
 			continue
 		}
-		if r := cl.Classify(l); string(r.Class) == *class {
+		if r := cl.Classify(l); inList(string(r.Class), *class) {
 			todo = append(todo, r)
 		}
 	}
@@ -139,13 +140,15 @@ func run() error {
 				if len(head) > 3 {
 					head = head[:3]
 				}
-				rw.pc = cl.CheckParsed(r, strings.Join(head, "\f"))
+				rw.text = strings.Join(head, "\f")
+				rw.pc = cl.CheckParsed(r, rw.text)
 			}
 		}
 		rows = append(rows, rw)
 	}
 	fmt.Printf("fetched %d, from cache %d\n\n", fetched, cached)
 	report(rows, *list)
+	reportAmendments(rows, *list == "amend")
 	return nil
 }
 
@@ -232,7 +235,15 @@ func report(rows []row, list string) {
 			}
 		}
 	}
+	reportYearEvidence(rows)
 	fmt.Printf("Italian calls: %d, of which the heading states a year: %d, no year: %d\n", itCalls, itCallsYear, itCalls-itCallsYear)
+	itConf := map[pdfscope.YearConfidence]int{}
+	for _, r := range rows {
+		if r.err == nil && r.pc.Heading.Type == pdfscope.KindCall && r.pc.Lang == "it" {
+			itConf[r.pc.Year.Confidence]++
+		}
+	}
+	fmt.Printf("Italian calls by year confidence: high %d, medium %d (review), conflict %d (review), none %d\n", itConf[pdfscope.YearHigh], itConf[pdfscope.YearMedium], itConf[pdfscope.YearConflict], itConf[pdfscope.YearNone])
 	fmt.Printf("letter-spaced headings: %d | flagged for review: %d | deadline extraction allowed: %d of %d\n", spaced, review, allowed, n)
 	if len(blocked) > 0 {
 		fmt.Println("\nwhy deadline extraction is blocked (a document can have several reasons):")
@@ -303,4 +314,110 @@ func counts(m map[string]int) string {
 		out = append(out, fmt.Sprintf("%s %d", k, m[k]))
 	}
 	return strings.Join(out, ", ")
+}
+
+// reportYearEvidence tests the ranking of the year signals against the documents whose
+// heading states the year (ADR-0014, decision 7): how often does each context signal
+// agree with the explicit heading? It is the evidence for trusting the same signals on
+// the documents that have no heading year.
+func reportYearEvidence(rows []row) {
+	type tally struct{ present, agree, disagree int }
+	by := map[pdfscope.YearSource]*tally{}
+	conf := map[pdfscope.YearConfidence]int{}
+	withHeading := 0
+	for _, r := range rows {
+		if r.err != nil {
+			continue
+		}
+		label := r.pc.Year.Confidence
+		conf[label]++
+		hy := ""
+		for _, sg := range r.pc.Year.Signals {
+			if sg.Source == pdfscope.SrcHeading {
+				hy = sg.Year
+			}
+		}
+		if hy == "" {
+			continue
+		}
+		withHeading++
+		for _, sg := range r.pc.Year.Signals {
+			if sg.Source == pdfscope.SrcHeading {
+				continue
+			}
+			t := by[sg.Source]
+			if t == nil {
+				t = &tally{}
+				by[sg.Source] = t
+			}
+			t.present++
+			if sg.Year == hy {
+				t.agree++
+			} else {
+				t.disagree++
+			}
+		}
+	}
+	fmt.Printf("\nyear evidence (ADR-0014 decision 7): high %d, medium %d (one signal: review), conflict %d (review), no usable signal %d\n",
+		conf[pdfscope.YearHigh], conf[pdfscope.YearMedium], conf[pdfscope.YearConflict], conf[pdfscope.YearNone])
+	fmt.Printf("agreement of each context signal with the explicit heading year (%d documents have a heading year):\n", withHeading)
+	for _, src := range []pdfscope.YearSource{pdfscope.SrcNameYear, pdfscope.SrcNamePrefix, pdfscope.SrcCurrentPage, pdfscope.SrcUploadFolder} {
+		if t := by[src]; t != nil {
+			fmt.Printf("  %-14s present on %3d, agrees %3d, disagrees %3d\n", src, t.present, t.agree, t.disagree)
+		} else {
+			fmt.Printf("  %-14s present on   0\n", src)
+		}
+	}
+}
+
+func inList(s, list string) bool {
+	for _, x := range strings.Split(list, ",") {
+		if strings.TrimSpace(x) == s {
+			return true
+		}
+	}
+	return false
+}
+
+// reportAmendments links the amending notices to the calls they amend (ADR-0014, decision 8).
+func reportAmendments(rows []row, detail bool) {
+	var docs []pdfscope.AmendDoc
+	for _, r := range rows {
+		if r.err == nil {
+			docs = append(docs, pdfscope.AmendDoc{Result: r.res, Check: r.pc, Text: r.text})
+		}
+	}
+	links := pdfscope.LinkAmendments(docs)
+	resolved, ambiguous, review := 0, 0, 0
+	for _, l := range links {
+		if l.Resolved() {
+			resolved++
+		}
+		if l.Ambiguous {
+			ambiguous++
+		}
+		if l.NeedsReview {
+			review++
+		}
+	}
+	byPage := pdfscope.PageWarnings(links)
+	fmt.Printf("\namending notices (Proroga, Rettifica, updates): %d | linked to their call with high confidence: %d | ambiguous: %d | flagged for review: %d\n", len(links), resolved, ambiguous, review)
+	fmt.Printf("linking pages that carry the warning %q: %d\n", pdfscope.NewerNoticeWarning, len(byPage))
+	if !detail {
+		return
+	}
+	for _, l := range links {
+		name := func(u string) string { return u[strings.LastIndex(u, "/")+1:] }
+		target := "(none)"
+		if l.Target != "" {
+			target = name(l.Target)
+		}
+		fmt.Printf("  %s -> %s | %s | %s | pages %d\n", name(l.Notice), target, l.Confidence, strings.Join(l.Reasons, ", "), len(l.Pages))
+		for i, c := range l.Candidates {
+			if i == 3 {
+				break
+			}
+			fmt.Printf("      candidate %d: %s [%s]\n", c.Score, name(c.URL), strings.Join(c.Reasons, ", "))
+		}
+	}
 }

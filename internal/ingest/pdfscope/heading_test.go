@@ -140,7 +140,7 @@ func TestCheckParsed(t *testing.T) {
 		t.Fatal(err)
 	}
 	ingested := func(year string) Result {
-		return Result{Action: ActionIngest, Class: ClassCurrentCall, Kind: KindCall, Year: year, Reason: "test"}
+		return Result{Action: ActionIngest, Class: ClassCurrentCall, Kind: KindCall, Year: year, YearExplicit: year != "", Reason: "test"}
 	}
 	rent := fixture(t, "rent_bando_2026.p1.default.txt")
 	current := "BANDO DI AMMISSIONE AL CORSO DI LAUREA\nANNO ACCADEMICO 2026/27\n\nIl presente bando disciplina le modalità di ammissione degli studenti ai corsi di studio, con la domanda da presentare entro il termine previsto per la selezione e che non può essere prorogato.\n"
@@ -236,7 +236,7 @@ func TestCalendarMappingIsCheckedAgainstTheBody(t *testing.T) {
 	})
 	t.Run("a file name that contradicts the heading goes to review", func(t *testing.T) {
 		rr := r
-		rr.Year = "2027/28"
+		rr.Year, rr.YearExplicit = "2027/28", true
 		if pc := c.CheckParsed(rr, "BANDO DI AMMISSIONE\nANNO ACCADEMICO 2026/27\n"); !pc.NeedsReview {
 			t.Errorf("got %+v", pc)
 		}

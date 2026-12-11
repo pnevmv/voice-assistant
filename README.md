@@ -116,7 +116,13 @@ go run ./cmd/discover -pdf-report data/snapshots/<date> [-pdf-list current_call|
 
 # What do the first pages of those PDFs say? Type (call, notice, ...), year, language; how many are unknown?
 # Fetches the current-year calls once (polite fetcher) into data/pdfcache; -offline re-runs from the cache.
-go run ./cmd/pdfheadings -snapshot data/snapshots/<date> [-list call|notice|unknown|review|spaced|failed]
+go run ./cmd/pdfheadings -snapshot data/snapshots/<date> [-list call|notice|unknown|review|amend|spaced|failed]
+
+# What waits for a person? Medium/conflicting years, held versions and rows, unresolved notices (needs the DB: make up migrate)
+go run ./cmd/review list [-kind version|amendment|deadline]
+go run ./cmd/review show -kind version -id 12
+go run ./cmd/review approve|reject -kind version -id 12 -reason "..." -reviewer NAME
+go run ./cmd/review override -kind amendment -id 3 -value <document id> -reason "..." -reviewer NAME
 
 # Try the fetcher on one URL, or compare pdftotext modes on a PDF
 go run ./cmd/fetchprobe <url>
@@ -142,9 +148,10 @@ internal/ingest/pdftext           pdftotext wrapper and the per-page extraction 
 internal/ingest/fetch             polite HTTP fetcher: allowlist, robots.txt, rate limit, conditional GET (M2)
 internal/ingest/discover          sitemap parser, canonical URLs, crawl scope, link extraction, discovery (M2)
 internal/ingest/htmlmain          main-content extractor for HTML pages (text for hashing and chunking)
-internal/ingest/pdfscope          which linked PDFs are ingested: current-year calls and regional scholarship documents (ADR-0014)
+internal/ingest/pdfscope          which linked PDFs are ingested (current-year calls, amending notices, scholarship documents); heading type/year, year evidence, notice-to-call linking (ADR-0014)
 cmd/discover                      review the crawl scope (`-sitemap-dir <dir> -list 50`), take snapshots (`-live -snapshot <dir> -content`), compare them (`-diff old new`) and classify the linked PDFs offline (`-pdf-report <snapshot dir>`)
-cmd/pdfheadings                   detect the type and year of the linked calls from their first pages (fetches into data/pdfcache; `-offline` re-runs from the cache)
+cmd/pdfheadings                   detect type, year (and its evidence) of the linked calls and notices from their first pages, and link notices to the calls they amend (fetches into data/pdfcache; `-offline` re-runs from the cache)
+cmd/review                        review queue and decisions (ADR-0014, decision 10): approve, reject or override a year, a held row, an amendment link; stored with reviewer and reason
 cmd/fetchprobe                    try the fetcher on real URLs (`go run ./cmd/fetchprobe <url>`; needs CRAWLER_CONTACT in .env)
 migrations/               goose SQL migrations
 config/                   non-secret service config

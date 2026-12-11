@@ -32,6 +32,10 @@ const (
 	// ClassCurrentCall: a call (bando, avviso, call for admission) of the current
 	// academic year, or an undated call on a page about the current year.
 	ClassCurrentCall Class = "current_call"
+	// ClassCurrentNotice: a notice that amends a call (Proroga, Rettifica, Aggiornamento) of
+	// the current academic year. Ingested like a call: its dates replace the call's dates, so
+	// ignoring it would serve a superseded date (ADR-0014, decision 8).
+	ClassCurrentNotice Class = "current_notice"
 	// ClassArchived: a document of an earlier academic year, or linked only from archive pages.
 	ClassArchived Class = "archived"
 	// ClassForm: a form or template (modulo, fac-simile, autocertificazione, ...) of the
@@ -75,13 +79,14 @@ type PDFLink struct {
 
 // Result is the classification of one PDF.
 type Result struct {
-	Link        PDFLink
-	Class       Class
-	Kind        Kind
-	Year        string // academic year inferred from the name, "2025/26"; "" if none
-	Lang        string // "it", "en" or "" if the name does not say
-	Scholarship bool   // a document of the regional scholarship
-	Action      Action
+	Link         PDFLink
+	Class        Class
+	Kind         Kind
+	Year         string // academic year inferred from the name, "2025/26"; "" if none
+	YearExplicit bool   // Year comes from an explicit range in the name or link text (2026-27), not a lone 2026
+	Lang         string // "it", "en" or "" if the name does not say
+	Scholarship  bool   // a document of the regional scholarship
+	Action       Action
 	// Deadlines: run deadline extraction on it (Italian call of the current year).
 	Deadlines  bool
 	Confidence string // high | medium | low
@@ -161,9 +166,16 @@ func fold(s string) string {
 var (
 	formRe    = regexp.MustCompile(`\b(modulo|moduli|fac simile|facsimile|modello|template|autocertificazione|dichiarazione sostitutiva|domanda di|application form|richiesta di)\b`)
 	resultsRe = regexp.MustCompile(`\b(graduatori[ae]|grad|punteggi|ripescaggio|ripescaggi|esiti|ultimi ammessi|ultimiammessi|posti disponibili|scorrimento|ranking|results)\b`)
-	callRe    = regexp.MustCompile(`\b(bando|bandi|avviso|avvisi|call for|call|selezione|selection)\b`)
-	guideRe   = regexp.MustCompile(`\b(guida|guide|faq|tutorial|booklet|brochure|opuscolo|manifesto|catalogo|logo|tour|tours|informativa)\b`)
-	ruleRe    = regexp.MustCompile(`\b(decreto|decreti|regolamento|circolare|tabella|prospetto|calendario|norme|allegato)\b`)
+	// an amending notice: its name or link text says it extends, corrects or updates a call
+	// "proroga" and "rettifica" always win over a call word ("Bando di ammissione - proroga
+	// scadenze"); "aggiornamento" next to a call word describes the call itself ("Avviso di
+	// ammissione (aggiornamento del 7/9)", a revised version of the call), so it counts only
+	// when no call word is present.
+	noticeStrongRe = regexp.MustCompile(`\b(proroga|proroghe|prorogata|rettifica|errata corrige)\b`)
+	noticeWeakRe   = regexp.MustCompile(`\b(aggiornamento)\b`)
+	callRe         = regexp.MustCompile(`\b(bando|bandi|avviso|avvisi|call for|call|selezione|selection)\b`)
+	guideRe        = regexp.MustCompile(`\b(guida|guide|faq|tutorial|booklet|brochure|opuscolo|manifesto|catalogo|logo|tour|tours|informativa)\b`)
+	ruleRe         = regexp.MustCompile(`\b(decreto|decreti|regolamento|circolare|tabella|prospetto|calendario|norme|allegato)\b`)
 )
 
 func kindOf(folded string) Kind {
@@ -172,8 +184,12 @@ func kindOf(folded string) Kind {
 		return KindForm
 	case resultsRe.MatchString(folded):
 		return KindResults
+	case noticeStrongRe.MatchString(folded):
+		return KindNotice
 	case callRe.MatchString(folded):
 		return KindCall
+	case noticeWeakRe.MatchString(folded):
+		return KindNotice
 	case ruleRe.MatchString(folded):
 		return KindRule
 	case guideRe.MatchString(folded):
@@ -310,6 +326,7 @@ func (c *Classifier) Classify(l PDFLink) Result {
 	}
 	if year > 0 {
 		r.Year = ayLabel(year)
+		r.YearExplicit = len(strong) > 0
 	}
 	r.Scholarship = anySchPage || (matchesAny(c.schFiles, f) && !archiveOnly && (year == 0 || year >= c.currentStart))
 
@@ -318,7 +335,7 @@ func (c *Classifier) Classify(l PDFLink) Result {
 		switch {
 		case r.Class == ClassArchived:
 			r.Action = ActionSkip
-		case r.Class == ClassCurrentCall || (r.Scholarship && r.Class == ClassOther && r.Kind != KindResults):
+		case r.Class == ClassCurrentCall || r.Class == ClassCurrentNotice || (r.Scholarship && r.Class == ClassOther && r.Kind != KindResults):
 			// Rankings are never ingested, scholarship ones included: they list candidates
 			// (personal data) and answer no question a student asks.
 			r.Action = ActionIngest
@@ -328,7 +345,7 @@ func (c *Classifier) Classify(l PDFLink) Result {
 		if c.fixtures[canon] {
 			r.Class, r.Action, r.Reason = ClassArchived, ActionFixture, "listed as a fixture source: "+reason
 		}
-		r.Deadlines = r.Action == ActionIngest && r.Class == ClassCurrentCall && r.Kind == KindCall && r.Lang == "it"
+		r.Deadlines = r.Action == ActionIngest && (r.Class == ClassCurrentCall || r.Class == ClassCurrentNotice) && (r.Kind == KindCall || r.Kind == KindNotice) && r.Lang == "it"
 		return r
 	}
 
@@ -348,17 +365,22 @@ func (c *Classifier) Classify(l PDFLink) Result {
 	if r.Kind == KindForm {
 		return finish(ClassForm, orDefault(r.Confidence, "medium"), "form or template")
 	}
-	// 3. Calls: the current year, or an undated call on a page about the current year.
-	if r.Kind == KindCall {
+	// 3. Calls and amending notices: the current year, or an undated one on a page about the
+	// current year.
+	if r.Kind == KindCall || r.Kind == KindNotice {
+		class, what := ClassCurrentCall, "call"
+		if r.Kind == KindNotice {
+			class, what = ClassCurrentNotice, "amending notice"
+		}
 		switch {
 		case year >= c.currentStart:
-			return finish(ClassCurrentCall, r.Confidence, fmt.Sprintf("call; the name says %s", r.Year))
+			return finish(class, r.Confidence, fmt.Sprintf("%s; the name says %s", what, r.Year))
 		case anyCurrentPage:
-			return finish(ClassCurrentCall, "medium", "undated call linked from a page about the current year")
+			return finish(class, "medium", "undated "+what+" linked from a page about the current year")
 		case uploaded2026:
-			return finish(ClassCurrentCall, "low", "undated call uploaded in "+strconv.Itoa(c.currentStart))
+			return finish(class, "low", "undated "+what+" uploaded in "+strconv.Itoa(c.currentStart))
 		}
-		return finish(ClassOther, "low", "undated call with no sign of the current year")
+		return finish(ClassOther, "low", "undated "+what+" with no sign of the current year")
 	}
 	// 4. Everything else.
 	reason := string(r.Kind)
