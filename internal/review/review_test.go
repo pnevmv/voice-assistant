@@ -44,6 +44,13 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = x.Rollback(context.Background()) })
+	// The development database holds real documents (cmd/ingest). Inside this transaction, which
+	// is rolled back, they are removed, so that the test sees an empty database.
+	for _, q := range []string{`DELETE FROM review_decisions`, `DELETE FROM document_amendments`, `DELETE FROM crawl_urls`, `DELETE FROM documents`} {
+		if _, err := x.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return &env{t, ctx, x}
 }
 

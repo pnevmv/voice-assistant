@@ -50,6 +50,13 @@ func env(t *testing.T) (context.Context, pgx.Tx) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = x.Rollback(context.Background()) })
+	// The development database holds real documents (cmd/ingest). Inside this transaction, which
+	// is rolled back, they are removed, so that the test sees an empty database.
+	for _, q := range []string{`DELETE FROM review_decisions`, `DELETE FROM document_amendments`, `DELETE FROM crawl_urls`, `DELETE FROM documents`} {
+		if _, err := x.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return ctx, x
 }
 
@@ -124,13 +131,15 @@ func (c canned) Extract(_ context.Context, in deadlines.Input) ([]deadlines.Cand
 	return c.cs, nil
 }
 
-const (
-	assets   = "https://wwwassets.unipd.it/sites/default/files/2026-09/"
-	callURL  = assets + "2026_Bando_L_MedicinaChirurgia_AnniSuccessivi_web.pdf"
-	noticeU  = assets + "2026_Proroga_scadenze_Medicina_anni.pdf"
-	medPage  = "/ammissioni-medicina-odontoiatria"
-	callText = "bando text"
+// The URLs carry a folder that is unique to the run: the development database holds the real
+// documents (cmd/ingest), and a test must not meet them.
+var (
+	assets  = fmt.Sprintf("https://wwwassets.unipd.it/sites/default/files/test-%d/", time.Now().UnixNano())
+	callURL = assets + "2026_Bando_L_MedicinaChirurgia_AnniSuccessivi_web.pdf"
+	noticeU = assets + "2026_Proroga_scadenze_Medicina_anni.pdf"
 )
+
+const medPage = "/ammissioni-medicina-odontoiatria"
 
 func policy() discover.PDFPolicy {
 	return discover.PDFPolicy{
