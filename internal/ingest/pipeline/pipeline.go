@@ -140,7 +140,8 @@ func (p *Pipeline) IngestPDF(ctx context.Context, jobID int64, r pdfscope.Result
 	}
 	rec.DocumentID = &doc
 	pages, perr := p.PDF.Document(ctx, path)
-	in := VersionInput{DocumentID: doc, JobID: jobID, RawHash: raw, FetchedAt: rec.At, ETag: rec.ETag, LastModified: rec.LastModified, RawPath: keep}
+	published, _ := p.PDF.Created(ctx, path) // a signal for the year of a date written without one
+	in := VersionInput{DocumentID: doc, JobID: jobID, RawHash: raw, FetchedAt: rec.At, ETag: rec.ETag, LastModified: rec.LastModified, RawPath: keep, PublishedAt: published}
 	if perr != nil || len(pages) == 0 {
 		in.ParseStatus, in.ParseError, in.Language = "failed", fmt.Sprint(perr), "und"
 		in.ContentHash = sha(body) // the bytes: there is no text to hash

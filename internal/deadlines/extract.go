@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"unipd-voice-assistant/internal/llm"
@@ -19,9 +20,10 @@ const PromptVersion = "extract-v1"
 // Input is one document version to extract from.
 type Input struct {
 	URL          string
-	Text         string // the version's text
-	AcademicYear string // "2026/27", from the version (high confidence)
-	Amending     bool   // a notice that amends a call (Proroga, Rettifica)
+	Text         string     // the version's text
+	AcademicYear string     // "2026/27", from the version (high confidence)
+	PublishedAt  *time.Time // publication date, a signal for dates written without a year
+	Amending     bool       // a notice that amends a call (Proroga, Rettifica)
 	// Blocked, when not empty, says why the document must not be a source of deadlines
 	// (not Italian, not a call, not the current year, year not trusted: pdfscope
 	// ParsedCheck). The extractor is then not called.

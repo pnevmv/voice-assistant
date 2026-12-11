@@ -172,6 +172,7 @@ type VersionInput struct {
 	RawPath      string
 	Title        string
 	Language     string // it | en | und
+	PublishedAt  *time.Time
 	Text         string
 	ParseStatus  string // ok | partial | failed
 	ParseError   string
@@ -297,11 +298,11 @@ func insertVersion(ctx context.Context, tx pgx.Tx, in VersionInput) (int64, erro
 	err := tx.QueryRow(ctx, `
 		INSERT INTO document_versions (document_id, crawl_job_id, raw_hash, content_hash, fetched_at, http_etag, http_last_modified,
 			raw_path, title, language, academic_year, year_kind, calendar_year, text_content, parse_status, parse_error, needs_ocr,
-			year_source, year_confidence, year_evidence, deadlines_status, deadlines_blockers, is_current, promoted_at)
-		VALUES ($1, nullif($2, 0), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, true, now())
+			year_source, year_confidence, year_evidence, deadlines_status, deadlines_blockers, published_at, is_current, promoted_at)
+		VALUES ($1, nullif($2, 0), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, true, now())
 		RETURNING id`,
 		in.DocumentID, in.JobID, in.RawHash, in.ContentHash, in.FetchedAt, nz(in.ETag), in.LastModified, nz(in.RawPath), nz(in.Title),
 		lang, nz(in.AcademicYear), kind, cal, in.Text, parse, nz(in.ParseError), in.NeedsOCR,
-		sources, nz(in.YearConfidence), evidence, status, blockers).Scan(&id)
+		sources, nz(in.YearConfidence), evidence, status, blockers, in.PublishedAt).Scan(&id)
 	return id, err
 }

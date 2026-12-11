@@ -36,7 +36,7 @@ func Run(ctx context.Context, ex Extractor, in Input) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	src := Source{URL: in.URL, Text: in.Text, AcademicYear: in.AcademicYear, Amending: in.Amending}
+	src := Source{URL: in.URL, Text: in.Text, AcademicYear: in.AcademicYear, Amending: in.Amending, PublishedAt: in.PublishedAt}
 	res := Result{Unlisted: map[string]int{}, Counts: NewCounts()}
 	res.Counts.Candidates = len(cands)
 	seen := map[string]bool{}

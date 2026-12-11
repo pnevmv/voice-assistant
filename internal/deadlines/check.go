@@ -15,6 +15,9 @@ type Source struct {
 	URL          string
 	Text         string // the version's text, as it was given to the extractor
 	AcademicYear string // "2026/27"
+	// PublishedAt: the document's publication date (PDF creation date, else HTTP
+	// Last-Modified), a signal for the year of a date written without one; nil if unknown.
+	PublishedAt *time.Time
 	// Amending: the document is a notice that amends a call (Proroga, Rettifica).
 	Amending bool
 }
@@ -45,6 +48,7 @@ const (
 	RepairExtensionWindow = "extension_as_window" // "prorogato dal X al Y" read as a window
 	RepairPeriodTime      = "period_time_dropped" // a time given for a period
 	RepairRestatedCutoff  = "restated_cutoff"     // a cut-off that restates the end of a period
+	RepairYearInferred    = "year_inferred"       // a date with no year in its quote, the year taken from the context
 )
 
 // Repair is one correction applied to a candidate.
@@ -122,6 +126,13 @@ func Check(c Candidate, src Source) Checked {
 	out.Row.QuoteChecked, out.Row.DateInQuote = v.QuoteVerified, v.DateInQuote
 	out.Problems = append(out.Problems, v.Problems...)
 	quote := textnorm.Normalize(out.Row.SourceQuote)
+	if out.Row.QuoteChecked && !out.Row.DateInQuote {
+		if inf, ok := inferFor(c.SourceQuote, src, starts, ends); ok {
+			out.Row.DateInQuote, out.Row.YearInferred, out.Row.InferredFrom = true, true, inf.From
+			out.Problems = dropProblem(out.Problems, "not written in the quote")
+			out.Repairs = append(out.Repairs, Repair{RepairYearInferred, "year inferred from " + strings.Join(inf.From, ", ")})
+		}
+	}
 	if out.Row.DateText == "" || !strings.Contains(quote, textnorm.Normalize(out.Row.DateText)) {
 		// The model tidies what it copies ("dall’11" becomes "dal 11"). The dates were checked
 		// against the quote above, so this is not a reason to hide the row: the display text
@@ -195,4 +206,53 @@ func describeDates(starts, ends *time.Time) string {
 		}
 	}
 	return strings.Join(parts, "..")
+}
+
+// inferFor infers the year of the claimed dates whose quote gives none (infer.go). Every claimed
+// date must be written in the quote, with its year or without; the year of a date without
+// one must be the one the context leaves as the only candidate, and equal to the claim.
+func inferFor(quote string, src Source, starts, ends *time.Time) (Inferred, bool) {
+	var none Inferred
+	var lessS, lessE *time.Time
+	for i, t := range []*time.Time{starts, ends} {
+		if t == nil {
+			continue
+		}
+		exact, yearless := yearlessInQuote(quote, t)
+		switch {
+		case exact:
+		case yearless:
+			if i == 0 {
+				lessS = t
+			} else {
+				lessE = t
+			}
+		default:
+			return none, false
+		}
+	}
+	if lessS == nil && lessE == nil {
+		return none, false
+	}
+	inf, ok := inferYears(src.Text, quote, src.AcademicYear, src.PublishedAt, lessS, lessE)
+	if !ok {
+		return none, false
+	}
+	if lessS != nil && inf.Starts != lessS.Year() {
+		return none, false
+	}
+	if lessE != nil && inf.Ends != lessE.Year() {
+		return none, false
+	}
+	return inf, true
+}
+
+func dropProblem(ps []string, contains string) []string {
+	var out []string
+	for _, p := range ps {
+		if !strings.Contains(p, contains) {
+			out = append(out, p)
+		}
+	}
+	return out
 }

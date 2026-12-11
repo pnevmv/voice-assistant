@@ -45,6 +45,9 @@ func Supersede(call, notice []Deadline) (linked []Deadline, unmatched []Unmatche
 	return linked, unmatched
 }
 
+// YearInferredWarning is shown with a date whose year is not written next to it in the source.
+const YearInferredWarning = "the year of this date is not written next to it in the document: it was inferred from the context, check the source"
+
 // ChainWarning is attached to a deadline whose chain of replacements loops back on itself.
 const ChainWarning = "the chain of notices for this date is inconsistent — check the sources"
 
@@ -112,6 +115,9 @@ func Present(rows []Deadline, warn func(documentID int64) []string) []Served {
 			seen[prev.ID] = true
 			s.Previous = append([]Deadline{prev}, s.Previous...)
 			cur = prev
+		}
+		if r.YearInferred {
+			s.Warnings = append(s.Warnings, YearInferredWarning)
 		}
 		if r.InconsistentDocument {
 			s.Warnings = append(s.Warnings, InconsistentDateWarning)

@@ -82,12 +82,12 @@ func Save(ctx context.Context, tx pgx.Tx, v Version, res Result, model string) (
 		err := tx.QueryRow(ctx, `INSERT INTO deadlines (version_id, document_id, event, event_key, applies_to, academic_year,
 				starts_on, ends_on, time_of_day, date_text, source_url, source_quote,
 				extraction_model, extraction_prompt_version, quote_verified, date_in_quote, hold_reason,
-				is_current)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::time, $10, $11, $12, $13, $14, $15, $16, $17,
+				year_inferred, inferred_from, is_current)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::time, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19,
 				(SELECT is_current FROM document_versions WHERE id = $1))
 			RETURNING id`,
 			v.ID, v.DocumentID, d.Event, d.EventKey, d.AppliesTo, d.AcademicYear, starts, ends, tod, d.DateText,
-			d.SourceURL, d.SourceQuote, model, PromptVersion, d.QuoteChecked, d.DateInQuote, hold).Scan(&id)
+			d.SourceURL, d.SourceQuote, model, PromptVersion, d.QuoteChecked, d.DateInQuote, hold, d.YearInferred, inferred(d.InferredFrom)).Scan(&id)
 		if err != nil {
 			return rep, err
 		}
@@ -148,4 +148,11 @@ func Save(ctx context.Context, tx pgx.Tx, v Version, res Result, model string) (
 		rep.Unmatched = append(rep.Unmatched, reason)
 	}
 	return rep, nil
+}
+
+func inferred(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }

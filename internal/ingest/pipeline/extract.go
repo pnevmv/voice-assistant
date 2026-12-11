@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"unipd-voice-assistant/internal/deadlines"
 )
@@ -18,7 +19,7 @@ import (
 // picked up by the next run.
 func (p *Pipeline) ExtractPending(ctx context.Context, limit int, st *Stats) error {
 	rows, err := p.DB.Query(ctx, `
-		SELECT v.id, v.document_id, d.canonical_url, v.academic_year, v.text_content,
+		SELECT v.id, v.document_id, d.canonical_url, v.academic_year, v.text_content, v.published_at,
 		       EXISTS (SELECT 1 FROM document_amendments a WHERE a.notice_document_id = d.id) AS notice
 		  FROM document_versions v JOIN documents d ON d.id = v.document_id
 		 WHERE v.is_current AND v.deadlines_status IN ('pending', 'failed')
@@ -36,12 +37,13 @@ func (p *Pipeline) ExtractPending(ctx context.Context, limit int, st *Stats) err
 		version, doc int64
 		url, year    string
 		text         string
+		published    *time.Time
 		notice       bool
 	}
 	var list []todo
 	for rows.Next() {
 		var t todo
-		if err := rows.Scan(&t.version, &t.doc, &t.url, &t.year, &t.text, &t.notice); err != nil {
+		if err := rows.Scan(&t.version, &t.doc, &t.url, &t.year, &t.text, &t.published, &t.notice); err != nil {
 			rows.Close()
 			return err
 		}
@@ -52,15 +54,15 @@ func (p *Pipeline) ExtractPending(ctx context.Context, limit int, st *Stats) err
 		return err
 	}
 	for _, t := range list {
-		if err := p.extractOne(ctx, t.version, t.doc, t.url, t.year, t.text, t.notice, st); err != nil {
+		if err := p.extractOne(ctx, t.version, t.doc, t.url, t.year, t.text, t.published, t.notice, st); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (p *Pipeline) extractOne(ctx context.Context, version, doc int64, url, year, text string, notice bool, st *Stats) error {
-	res, err := deadlines.Run(ctx, p.Extractor, deadlines.Input{URL: url, Text: text, AcademicYear: year, Amending: notice})
+func (p *Pipeline) extractOne(ctx context.Context, version, doc int64, url, year, text string, published *time.Time, notice bool, st *Stats) error {
+	res, err := deadlines.Run(ctx, p.Extractor, deadlines.Input{URL: url, Text: text, AcademicYear: year, Amending: notice, PublishedAt: published})
 	if err != nil {
 		st.ExtractionFailed++
 		_, uerr := p.DB.Exec(ctx, `UPDATE document_versions SET deadlines_status = 'failed', deadlines_error = $2 WHERE id = $1`, version, err.Error())

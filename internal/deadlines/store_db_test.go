@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -206,5 +207,33 @@ func TestSaveRefusesTwiceAndSavesNothingForABlockedDocument(t *testing.T) {
 	rep, err := deadlines.Save(ctx, x, deadlines.Version{ID: v2, DocumentID: d2}, blocked, "m")
 	if err != nil || rep.Stored != 0 {
 		t.Errorf("%+v %v", rep, err)
+	}
+}
+
+func TestAnInferredYearIsStoredAndServedWithItsSource(t *testing.T) {
+	ctx, x := tx(t)
+	d := doc(t, ctx, x, "yearless")
+	v := version(t, ctx, x, d, "high", "")
+	text := read(t, "testdata/riepilogo_scadenze_2026.excerpt.txt")
+	pub := time.Date(2026, 2, 23, 0, 0, 0, 0, time.UTC)
+	c := deadlines.Candidate{EventKey: "preenrolment", AppliesTo: "all", StartsOn: "2026-07-15", EndsOn: "2026-08-31",
+		DateText: "Dal 15 luglio al 31 agosto", SourceQuote: "Dal 15 luglio al 31 agosto (ore 12:00)"}
+	res, err := deadlines.Run(ctx, canned{[]deadlines.Candidate{c}}, deadlines.Input{URL: "https://t.test/y", Text: text, AcademicYear: "2026/27", PublishedAt: &pub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Counts.Repairs[deadlines.RepairYearInferred] != 1 {
+		t.Fatalf("%s", res.Counts)
+	}
+	if _, err := deadlines.Save(ctx, x, deadlines.Version{ID: v, DocumentID: d}, res, "m"); err != nil {
+		t.Fatal(err)
+	}
+	var inferred bool
+	var from []string
+	if err := x.QueryRow(ctx, `SELECT year_inferred, inferred_from FROM servable_deadlines WHERE version_id = $1`, v).Scan(&inferred, &from); err != nil || !inferred || len(from) != 2 {
+		t.Fatalf("%v %v %v", inferred, from, err)
+	}
+	if !rejects(t, ctx, x, `UPDATE deadlines SET inferred_from = '{}' WHERE version_id = $1`, v) {
+		t.Error("an inferred year without its source must be refused by the schema")
 	}
 }
