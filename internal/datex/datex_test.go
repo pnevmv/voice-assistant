@@ -152,3 +152,35 @@ func TestUnsupportedAgainstISOContext(t *testing.T) {
 		t.Errorf("expected one unsupported, got %v", got)
 	}
 }
+
+// Real lines of the 2026/27 calls (pdftotext, 2026-12-11): a footnote number is glued to the
+// year, "31 luglio 20264" is 31 July 2026 with footnote 4.
+func TestAFootnoteDigitGluedToTheYear(t *testing.T) {
+	for text, want := range map[string]Date{
+		"area riservata Uniweb entro il 31 luglio 20264.":                        {2026, 7, 31},
+		"Consegui il titolo entro il 31 dicembre 20261. Se provieni da un":       {2026, 12, 31},
+		"area riservata Uniweb entro il 31 luglio 20265, accedendo alla sezione": {2026, 7, 31},
+		"l’obbligo di conseguire il titolo di accesso entro il 31 luglio 20264.": {2026, 7, 31},
+		"entro il 15 febbraio 20274":                                             {2027, 2, 15},
+	} {
+		got := Dates(text)
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("%q: got %v, want %v", text, got, want)
+		}
+	}
+	// two or more extra digits are not a footnote marker: no date is invented from them
+	for _, text := range []string{"entro il 31 luglio 202645.", "il 31 luglio 2026123", "1 luglio 20"} {
+		for _, d := range Dates(text) {
+			if d.Year == 2026 {
+				t.Errorf("%q: read %v", text, d)
+			}
+		}
+	}
+	// the plain year is unchanged, and a month-year works with a marker too
+	if got := Dates("entro il 30 settembre 2026."); len(got) != 1 || got[0] != (Date{2026, 9, 30}) {
+		t.Errorf("%v", got)
+	}
+	if got := Dates("a marzo 20273 si apre"); len(got) != 1 || got[0] != (Date{2027, 3, 0}) {
+		t.Errorf("%v", got)
+	}
+}

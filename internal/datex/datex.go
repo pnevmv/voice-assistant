@@ -253,8 +253,11 @@ func isEnglish(n string) bool {
 }
 
 const (
-	dayRe  = `(\d{1,2})(?:[\x{00BA}\x{00B0}]|st|nd|rd|th)?`
-	yearRe = `(?:\s*,?\s*((?:19|20)\d{2}))?`
+	dayRe = `(\d{1,2})(?:[\x{00BA}\x{00B0}]|st|nd|rd|th)?`
+	// A year may be followed by ONE glued digit: a footnote marker that the PDF text puts
+	// right after it ("31 luglio 20264." is 31 July 2026 with footnote 4). Two or more
+	// digits are not a marker and the match is refused by the word boundary as before.
+	yearRe = `(?:\s*,?\s*((?:19|20)\d{2})\d?)?`
 )
 
 var (
@@ -265,7 +268,7 @@ var (
 	reNumeric   = regexp.MustCompile(`(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})`)
 	reDayMonth  = regexp.MustCompile(`(?i)` + dayRe + `\s+(?:of\s+)?` + anyMonth + yearRe)
 	reMonthDay  = regexp.MustCompile(`(?i)` + enMonth + `\s+` + dayRe + yearRe)
-	reMonthYear = regexp.MustCompile(`(?i)` + anyMonth + `\s*,?\s*((?:19|20)\d{2})`)
+	reMonthYear = regexp.MustCompile(`(?i)` + anyMonth + `\s*,?\s*((?:19|20)\d{2})\d?`)
 	// groups: 1 day1, 2 month1?, 3 year1?, 4 day2, 5 month2, 6 year2?
 	reRange = regexp.MustCompile(`(?i)(?:dal|dall'|from|с|tra\s+il|between)\s+` + dayRe +
 		`(?:\s+` + anyMonth + `)?` + yearRe +
