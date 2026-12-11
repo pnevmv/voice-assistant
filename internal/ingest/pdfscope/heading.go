@@ -367,6 +367,10 @@ type ParsedCheck struct {
 	Current          bool         // the academic year is the current one or later
 	DeadlinesAllowed bool
 	Notes            []string // why deadline extraction is blocked
+	// YearTrust is the part of Notes that is about whether the year can be trusted (one
+	// signal, a conflict). A reviewer can settle it; the other notes (not a call, not
+	// Italian, not current) cannot be settled by approving a year.
+	YearTrust []string
 	// NeedsReview: two things the rules cannot reconcile (the heading's two kinds of year,
 	// a heading that contradicts the file name, a calendar year whose mapped academic year
 	// is not the one the body says students must be enrolled in). A person decides; the
@@ -395,6 +399,10 @@ func (c *Classifier) CheckParsed(r Result, text string) ParsedCheck {
 		pc.NeedsReview = true
 		no(format, a...)
 	}
+	trust := func(format string, a ...any) {
+		review(format, a...)
+		pc.YearTrust = append(pc.YearTrust, fmt.Sprintf(format, a...))
+	}
 
 	if ev.Year != "" {
 		if start, err := strconv.Atoi(ev.Year[:4]); err == nil {
@@ -418,11 +426,11 @@ func (c *Classifier) CheckParsed(r Result, text string) ParsedCheck {
 	}
 	switch {
 	case h.Conflict != "":
-		review("%s", h.Conflict)
+		trust("%s", h.Conflict)
 	case ev.Confidence == YearConflict:
-		review("%s", ev.Reason)
+		trust("%s", ev.Reason)
 	case ev.Confidence == YearMedium:
-		review("the year %s rests on one signal only: %s", ev.Year, ev.Reason)
+		trust("the year %s rests on one signal only: %s", ev.Year, ev.Reason)
 	case ev.Year == "":
 		no("no year: %s", ev.Reason)
 	case !pc.Current:
@@ -444,6 +452,21 @@ func (c *Classifier) CheckParsed(r Result, text string) ParsedCheck {
 	}
 	pc.DeadlinesAllowed = len(pc.Notes) == 0
 	return pc
+}
+
+// Blockers returns the notes that no review of the year can lift.
+func (pc ParsedCheck) Blockers() []string {
+	trust := map[string]bool{}
+	for _, t := range pc.YearTrust {
+		trust[t] = true
+	}
+	var out []string
+	for _, n := range pc.Notes {
+		if !trust[n] {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // Hold returns the reason to store in document_versions.deadline_hold when deadline
