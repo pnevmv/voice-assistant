@@ -19,10 +19,10 @@ The third row ("21 del settembre 2026") fails `DateInQuote` for every model, as 
 
 | model | valid rows | differs from run 1 (rows) | repairs | failed checks (3 runs) |
 |---|---|---|---|---|
-| gpt-5.4-nano | 8, 9, 9 | 7, 7 | 9 | 4 date-not-in-quote, 1 quote-not-verbatim |
-| gpt-5.4-mini | 12, 7, 10 | 7, 8 | 8 | 6 date-not-in-quote, 3 quote-not-verbatim |
+| gpt-5.4-nano | 8, 9, 9 | 7, 7 | 6 | 4 date-not-in-quote, 1 quote-not-verbatim |
+| gpt-5.4-mini | 12, 7, 10 | 7, 8 | 7 | 6 date-not-in-quote, 3 quote-not-verbatim |
 | gpt-5.1 | 11, 10, 12 | 11, 13 | 3 | 5 date-not-in-quote, 1 quote-not-verbatim |
-| gpt-4.1 | 9, 10, 12 | 5, 9 | 7 | 6 date-not-in-quote, 1 quote-not-verbatim |
+| gpt-4.1 | 9, 10, 12 | 5, 9 | 8 | 6 date-not-in-quote, 1 quote-not-verbatim |
 
 ## What this says, and does not
 - **Every model returns a different set of rows from one run to the next on the long call** (5 to 13 rows differ from run 1). Recall on a long document therefore depends on the run. Windows, a second pass or taking the union of runs are options to test with the gold, not to guess.
