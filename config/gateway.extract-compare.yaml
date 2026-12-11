@@ -1,0 +1,65 @@
+# The local gateway config plus candidate models for the extract alias, used to compare them
+# (docs/eval/EXTRACTION_MODELS.md): GATEWAY_CONFIG_FILE=config/gateway.extract-compare.yaml make run-gateway
+# Azure-only routing for a machine that has just the Azure AI Foundry key.
+# Same schema as gateway.example.yaml. The deployment name comes from LLM_MODEL in
+# the example below; edit `model` if your deployment is named differently.
+# Prices: gpt-5.4-nano Global Standard, USD per 1M tokens (Azure Retail Prices API,
+# checked 2026-12-09). A Data Zone deployment is 10% higher (0.22 / 1.375 / 0.022).
+providers:
+  - name: azure
+    kind: azure_openai
+    base_url_env: AZURE_OPENAI_BASE_URL
+    api_key_env: AZURE_OPENAI_API_KEY
+    omit_temperature: true
+    timeout: 60s
+  - name: ollama
+    kind: ollama
+    # Embeddings. On macOS use the NATIVE Ollama app (it uses the GPU through Metal; Docker
+    # on a Mac runs on CPU only): `brew install ollama`, `brew services start ollama`, then
+    # `make ollama-pull`. On Linux and in CI use the compose profile: `make ollama-docker`.
+    # Both listen on 127.0.0.1:11434, so this URL is the same; run only one of them.
+    base_url: http://localhost:11434
+    base_url_env: OLLAMA_BASE_URL    # overrides base_url when set
+    timeout: 120s                    # the first call after idle loads the model (a few seconds)
+
+models:
+  smart:
+    chain:
+      - { provider: azure, model: gpt-5.4-nano-smirnov, price_in: 0.20, price_out: 1.25, price_cached_in: 0.02 }
+  extract:
+    chain:
+      - { provider: azure, model: gpt-5.4-nano-smirnov, price_in: 0.20, price_out: 1.25, price_cached_in: 0.02 }
+  # Candidates for the extract alias, compared on 2026-12-11 (docs/eval/EXTRACTION_MODELS.md). These
+  # deployments exist on the same Azure resource; their prices were not found in the retail API, so
+  # cost shows as 0 here: read the token counts.
+  extract_gpt54mini:
+    chain:
+      - { provider: azure, model: gpt-5.4-mini, price_in: 0, price_out: 0 }
+  extract_gpt51:
+    chain:
+      - { provider: azure, model: gpt-5.1, price_in: 0, price_out: 0 }
+  extract_gpt41:
+    chain:
+      - { provider: azure, model: gpt-4.1, price_in: 0, price_out: 0 }
+  fast:
+    chain:
+      - { provider: azure, model: gpt-5.4-nano-smirnov, price_in: 0.20, price_out: 1.25, price_cached_in: 0.02 }
+
+  embed:
+    type: embedding
+    dimensions: 1024                 # bge-m3; enforced on every vector
+    chain:
+      - { provider: ollama, model: bge-m3, price_in: 0, price_out: 0 }
+
+retry:
+  max_attempts: 3
+  base_delay: 300ms
+  max_delay: 5s
+  max_retry_after: 10s
+breaker:
+  threshold: 5
+  open_for: 30s
+cache:
+  enabled: true
+  max_entries: 5000
+  ttl: 24h

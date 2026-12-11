@@ -2,6 +2,8 @@
 
 **Status: not decided.** This compares the models on the 2026 Medicina "anni successivi" call (12 pages, 21,932 prompt tokens) and its Proroga (1 page), three runs each, with `cmd/extract -runs 3 -summary`. There is no gold yet, so the numbers below measure **stability and how often the pipeline had to correct or refuse the model**, not accuracy. Accuracy needs the hand-written gold (`docs/eval/DEADLINE_GOLD_FORMAT.md`, `cmd/extractscore`); then rerun this table with `-gold`.
 
+The aliases `extract_gpt54mini`, `extract_gpt51` and `extract_gpt41` are in `config/gateway.extract-compare.yaml` (run the gateway with `GATEWAY_CONFIG_FILE=config/gateway.extract-compare.yaml`).
+
 Deployments found on the Azure resource (by calling guessed names; the catalogue is not listable with this key): `gpt-5.4-nano-smirnov` (the current `extract`), `gpt-5.4-mini`, `gpt-5.1`, `gpt-4.1`. `gpt-5`, `gpt-5.2`, `gpt-5.4`, `gpt-4o`, `o3`, `o4-mini` and others do not exist on it. Prices of the three others were not found in the retail price API, so their cost is not reported (nano: $0.0026–0.0049 per call run, $0.0005–0.0006 per Proroga run, from the configured prices; extraction cost is negligible whichever model is chosen).
 
 ## Proroga (3 rows: new pre-enrolment date, confirmed test date, a date written "21 del settembre")

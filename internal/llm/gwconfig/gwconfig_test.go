@@ -131,7 +131,7 @@ func TestBuildCacheDisabledAndDefaults(t *testing.T) {
 }
 
 func TestShippedConfigsAreValid(t *testing.T) {
-	for _, p := range []string{"../../../config/gateway.example.yaml", "../../../config/gateway.local.yaml"} {
+	for _, p := range []string{"../../../config/gateway.example.yaml", "../../../config/gateway.local.yaml", "../../../config/gateway.extract-compare.yaml"} {
 		if _, err := gwconfig.Load(p); err != nil {
 			t.Errorf("%s: %v", p, err)
 		}

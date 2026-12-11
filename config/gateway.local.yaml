@@ -27,18 +27,6 @@ models:
   extract:
     chain:
       - { provider: azure, model: gpt-5.4-nano-smirnov, price_in: 0.20, price_out: 1.25, price_cached_in: 0.02 }
-  # Candidates for the extract alias, compared on 2026-12-11 (docs/eval/EXTRACTION_MODELS.md). These
-  # deployments exist on the same Azure resource; their prices were not found in the retail API, so
-  # cost shows as 0 here: read the token counts.
-  extract_gpt54mini:
-    chain:
-      - { provider: azure, model: gpt-5.4-mini, price_in: 0, price_out: 0 }
-  extract_gpt51:
-    chain:
-      - { provider: azure, model: gpt-5.1, price_in: 0, price_out: 0 }
-  extract_gpt41:
-    chain:
-      - { provider: azure, model: gpt-4.1, price_in: 0, price_out: 0 }
   fast:
     chain:
       - { provider: azure, model: gpt-5.4-nano-smirnov, price_in: 0.20, price_out: 1.25, price_cached_in: 0.02 }
