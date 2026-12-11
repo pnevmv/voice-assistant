@@ -81,6 +81,7 @@ func run() error {
 		fmt.Println("blocked:", res.Blocked)
 		return nil
 	}
+	fmt.Println("counts:", res.Counts)
 	fmt.Printf("%d row(s), %d dropped, window verdict: %d of %d outside", len(res.Rows), len(res.Dropped), res.Verdict.Bad, res.Verdict.Total)
 	if res.Verdict.VersionHold != "" {
 		fmt.Print(" → VERSION HELD: " + res.Verdict.VersionHold)

@@ -90,7 +90,7 @@ func TestAnExtensionIsNotAWindow(t *testing.T) {
 	c := prorogaCandidate()
 	c.StartsOn = "2026-09-11"
 	got := Check(c, src)
-	if !got.OK() || got.Row.StartsOn != nil || got.Row.EndsOn.Format("2006-01-02") != "2026-09-17" || len(got.Notes) != 1 || !strings.Contains(got.Notes[0], "old date") {
+	if !got.OK() || got.Row.StartsOn != nil || got.Row.EndsOn.Format("2006-01-02") != "2026-09-17" || len(got.Repairs) != 1 || !strings.Contains(got.Repairs[0].Detail, "old date") {
 		t.Errorf("the extension read as a window must be repaired: %+v", got)
 	}
 	// the same words in a call (not amending) are not an extension: nothing is repaired
@@ -98,7 +98,7 @@ func TestAnExtensionIsNotAWindow(t *testing.T) {
 	text := "è prorogato dall’11 settembre 2026 al 17 settembre 2026."
 	got = Check(Candidate{EventKey: "preenrolment", AppliesTo: "later_years", StartsOn: "2026-09-11", EndsOn: "2026-09-17",
 		DateText: "dall’11 settembre 2026 al 17 settembre 2026", SourceQuote: text}, Source{Text: text, AcademicYear: "2026/27"})
-	if !got.OK() || got.Row.StartsOn == nil || len(got.Notes) != 0 {
+	if !got.OK() || got.Row.StartsOn == nil || len(got.Repairs) != 0 {
 		t.Errorf("the rule is for amending notices only: %+v", got)
 	}
 }
@@ -109,7 +109,7 @@ func TestAPeriodKeepsNoTimeOfDay(t *testing.T) {
 	text := "Preimmatricolazione nel periodo 1 settembre (ore 12:00) – 11 settembre 2026 (ore 15:00)"
 	src := Source{Text: text, AcademicYear: "2026/27"}
 	c := Candidate{EventKey: "preenrolment", AppliesTo: "later_years", StartsOn: "2026-09-01", EndsOn: "2026-09-11", TimeOfDay: "12:00", SourceQuote: text, DateText: "1 settembre (ore 12:00) – 11 settembre 2026 (ore 15:00)"}
-	if got := Check(c, src); !got.OK() || got.Row.TimeOfDay != "" || len(got.Notes) != 1 {
+	if got := Check(c, src); !got.OK() || got.Row.TimeOfDay != "" || len(got.Repairs) != 1 {
 		t.Errorf("%+v", got)
 	}
 	// a cut-off and a single day keep theirs
@@ -199,7 +199,7 @@ func TestATidiedDateTextFallsBackToTheQuote(t *testing.T) {
 	c := prorogaCandidate()
 	c.DateText = "dal 11 settembre 2026 al 17 settembre 2026"
 	got := Check(c, src)
-	if !got.OK() || got.Row.DateText != c.SourceQuote || len(got.Notes) != 1 {
+	if !got.OK() || got.Row.DateText != c.SourceQuote || len(got.Repairs) != 1 {
 		t.Errorf("%+v", got)
 	}
 	// a date_text that names another date is no reason to hide the row either: the dates are

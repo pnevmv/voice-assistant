@@ -23,7 +23,7 @@ type Source struct {
 type Checked struct {
 	Row      Deadline
 	Problems []string // every check that failed
-	Notes    []string // things corrected on the way that do not stop the row
+	Repairs  []Repair // things corrected on the way that do not stop the row
 	// Drop: the candidate cannot be stored at all (an event or audience that is not in the
 	// vocabulary, a date that does not parse). Unlisted counts the events that were not in
 	// the vocabulary, so that a real gap in it shows.
@@ -36,6 +36,19 @@ type Checked struct {
 func (c Checked) OK() bool { return !c.Drop && len(c.Problems) == 0 }
 
 var timeRe = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
+
+// Repair kinds: every time Check or Run corrects the model instead of trusting or refusing
+// it. They are counted per extraction run (Result.Counts), so that a systematic error of a
+// model or of the prompt shows up across documents.
+const (
+	RepairDateText        = "date_text_tidied"    // the model changed the words of date_text
+	RepairExtensionWindow = "extension_as_window" // "prorogato dal X al Y" read as a window
+	RepairPeriodTime      = "period_time_dropped" // a time given for a period
+	RepairRestatedCutoff  = "restated_cutoff"     // a cut-off that restates the end of a period
+)
+
+// Repair is one correction applied to a candidate.
+type Repair struct{ Kind, Detail string }
 
 // Check turns what the model returned into a row, and checks it (ADR-0004), in addition to
 // Validate, which it uses for the quote and the dates. The model
@@ -113,7 +126,7 @@ func Check(c Candidate, src Source) Checked {
 		// The model tidies what it copies ("dall’11" becomes "dal 11"). The dates were checked
 		// against the quote above, so this is not a reason to hide the row: the display text
 		// falls back to the quote itself, which is verbatim by construction.
-		out.Notes = append(out.Notes, fmt.Sprintf("date_text %q is not in the quote: the quote is used instead", out.Row.DateText))
+		out.Repairs = append(out.Repairs, Repair{RepairDateText, fmt.Sprintf("date_text %q is not in the quote: the quote is used instead", out.Row.DateText)})
 		out.Row.DateText = out.Row.SourceQuote
 	}
 	if t := out.Row.TimeOfDay; t != "" {
@@ -130,13 +143,13 @@ func Check(c Candidate, src Source) Checked {
 		// row is repaired: ends_on is the new date and there is no start. Seen with the real
 		// model, which reads it either way from one run to the next.
 		out.Row.StartsOn = nil
-		out.Notes = append(out.Notes, "extension read as a window: the old date was dropped from starts_on")
+		out.Repairs = append(out.Repairs, Repair{RepairExtensionWindow, "extension read as a window: the old date was dropped from starts_on"})
 	}
 	if out.Row.StartsOn != nil && out.Row.EndsOn != nil && !out.Row.StartsOn.Equal(*out.Row.EndsOn) && out.Row.TimeOfDay != "" {
 		// One time cannot say whether it opens or closes a window: the model gave the opening
 		// hour for "dalle ore 12:00 ... alle ore 15:00". The quote, which is shown with the
 		// answer, carries the times; the row does not.
-		out.Notes = append(out.Notes, fmt.Sprintf("time_of_day %s dropped: a period has two times", out.Row.TimeOfDay))
+		out.Repairs = append(out.Repairs, Repair{RepairPeriodTime, fmt.Sprintf("time_of_day %s dropped: a period has two times", out.Row.TimeOfDay)})
 		out.Row.TimeOfDay = ""
 	}
 	return out

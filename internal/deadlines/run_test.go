@@ -84,6 +84,10 @@ func TestRunValidatesWhatTheModelProposes(t *testing.T) {
 			}
 		}
 	}
+	c := res.Counts
+	if c.Candidates != 6 || c.Dropped != 2 || c.Rows != 3 || c.Failed["quote_not_verbatim"] != 1 || len(c.Repairs) != 0 {
+		t.Errorf("counts: %s", c)
+	}
 	if !res.Verdict.Clean() || res.Verdict.Total != 2 {
 		t.Errorf("verdict %+v", res.Verdict)
 	}
@@ -219,3 +223,32 @@ func fmtList(s []string) string { return "[" + strings.Join(s, " ") + "]" }
 type canned struct{ cs []Candidate }
 
 func (c canned) Extract(context.Context, Input) ([]Candidate, error) { return c.cs, nil }
+
+func TestRepairsAreCountedAndSummed(t *testing.T) {
+	text := callText(t) + "\nDopo il termine perentorio delle ore 15.00 del 11 settembre 2026, il collegamento viene disattivato.\n"
+	tidy := callTest
+	tidy.DateText = "25 sett. 2026"
+	cutoff := Candidate{EventKey: "preenrolment", AppliesTo: "later_years", EndsOn: "2026-09-11", DateText: "11 settembre 2026",
+		SourceQuote: "Dopo il termine perentorio delle ore 15.00 del 11 settembre 2026, il collegamento viene disattivato."}
+	period := callPeriod
+	period.TimeOfDay = "12:00"
+	res, err := Run(context.Background(), canned{[]Candidate{period, tidy, cutoff}}, Input{Text: text, AcademicYear: "2026/27"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := res.Counts.Repairs
+	if r[RepairPeriodTime] != 1 || r[RepairDateText] != 1 || r[RepairRestatedCutoff] != 1 || r[RepairExtensionWindow] != 0 {
+		t.Fatalf("%s", res.Counts)
+	}
+	total := NewCounts()
+	total.Add(res.Counts)
+	total.Add(res.Counts)
+	if total.Repairs[RepairPeriodTime] != 2 || total.Candidates != 6 || !strings.Contains(total.String(), "period_time_dropped=2") {
+		t.Errorf("%s", total)
+	}
+	var zero Counts
+	zero.Add(res.Counts) // the zero value is usable
+	if zero.Rows != res.Counts.Rows {
+		t.Error("zero Counts")
+	}
+}

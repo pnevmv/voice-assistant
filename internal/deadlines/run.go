@@ -15,6 +15,7 @@ type Result struct {
 	Dropped   []Checked // candidates that cannot be stored (not in the vocabulary, bad date)
 	Unlisted  map[string]int
 	Verdict   Verdict // the plausibility window over the rows that passed validation
+	Counts    Counts  // what the run did, for the report and later a metric
 	ValidRows []int   // positions in Rows of the rows that passed validation, in the order Verdict indexes them
 }
 
@@ -36,10 +37,21 @@ func Run(ctx context.Context, ex Extractor, in Input) (Result, error) {
 		return Result{}, err
 	}
 	src := Source{URL: in.URL, Text: in.Text, AcademicYear: in.AcademicYear, Amending: in.Amending}
-	res := Result{Unlisted: map[string]int{}}
+	res := Result{Unlisted: map[string]int{}, Counts: NewCounts()}
+	res.Counts.Candidates = len(cands)
 	seen := map[string]bool{}
 	for _, c := range cands {
 		v := Check(c, src)
+		for _, r := range v.Repairs {
+			res.Counts.Repairs[r.Kind]++
+		}
+		if v.Drop {
+			res.Counts.Dropped++
+		} else if !v.OK() {
+			for _, p := range v.Problems {
+				res.Counts.Failed[problemKind(p)]++
+			}
+		}
 		if v.Drop {
 			if v.Unlisted {
 				res.Unlisted[c.EventKey]++
@@ -54,7 +66,12 @@ func Run(ctx context.Context, ex Extractor, in Input) (Result, error) {
 		seen[k] = true
 		res.Rows = append(res.Rows, v)
 	}
-	res.Rows = dropRestatedCutoffs(res.Rows)
+	var restated int
+	res.Rows, restated = dropRestatedCutoffs(res.Rows)
+	if restated > 0 {
+		res.Counts.Repairs[RepairRestatedCutoff] += restated
+	}
+	res.Counts.Rows = len(res.Rows)
 	sort.SliceStable(res.Rows, func(i, j int) bool {
 		a, b := res.Rows[i].Row, res.Rows[j].Row
 		if a.EventKey != b.EventKey {
@@ -92,7 +109,7 @@ func isoDay(t *time.Time) string {
 // call says both ("nel periodo 1 settembre – 11 settembre 2026" and, pages later, the
 // termination of the connection on 11 settembre), and two rows for one event would make a
 // Proroga match several rows and replace none. Only rows that passed validation count.
-func dropRestatedCutoffs(rows []Checked) []Checked {
+func dropRestatedCutoffs(rows []Checked) ([]Checked, int) {
 	type key struct{ event, audience, end string }
 	periods := map[key]bool{}
 	for _, r := range rows {
@@ -101,11 +118,13 @@ func dropRestatedCutoffs(rows []Checked) []Checked {
 		}
 	}
 	out := rows[:0:0]
+	n := 0
 	for _, r := range rows {
 		if r.OK() && r.Row.StartsOn == nil && r.Row.EndsOn != nil && periods[key{r.Row.EventKey, r.Row.AppliesTo, isoDay(r.Row.EndsOn)}] {
+			n++
 			continue
 		}
 		out = append(out, r)
 	}
-	return out
+	return out, n
 }
