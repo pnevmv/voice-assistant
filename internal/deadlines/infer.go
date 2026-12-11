@@ -71,8 +71,12 @@ func inferYears(text, quote, academicYear string, pub *time.Time, starts, ends *
 				in = append(in, y)
 			}
 		}
+		// Defence in depth: with `in` empty the window below would have no candidate and the
+		// row would be refused anyway (cands returns nothing). The explicit return keeps the
+		// reason ("the nearest year is history") visible and survives a change of that logic.
+		// Mutation testing showed no test can tell the two apart; none is needed.
 		if len(in) == 0 {
-			return inf, false // the nearest year is outside the academic year's window: history
+			return inf, false
 		}
 		signals = append(signals, fmt.Sprintf("nearest_year=%s@%d", joinInts(in), dist))
 		window = in
@@ -134,8 +138,12 @@ func inferYears(text, quote, academicYear string, pub *time.Time, starts, ends *
 			inf.Starts = cs[0]
 		}
 	}
+	// Defence in depth: the window alone has two candidate years, so the candidate-count logic
+	// above already refuses a row no signal narrowed. This check states the rule (the academic
+	// year's window alone is never enough) so that it holds even if the window ever has one
+	// year. Mutation testing showed it is unreachable today, hence no test of its own.
 	if len(signals) == 0 {
-		return inf, false // the window alone is never enough
+		return inf, false
 	}
 	inf.From = signals
 	return inf, true

@@ -4,6 +4,29 @@ Order: gateway → crawler + deadlines → RAG → eval → voice → observabil
 
 Definition of done for every milestone: `make lint test` green, migrations apply cleanly on an empty DB, README/ARCHITECTURE updated where the behaviour changed, no secrets in git.
 
+## Handoff (2026-12-11): the project is paused here
+
+**State of M2.** Everything below is committed, tested (`make lint test`, enforced by the pre-commit hook: `make hooks` once per clone) and documented in ADR-0013 to ADR-0016. Migrations are at 00016.
+- **Done:** polite fetcher; URL discovery and crawl scope; PDF scope (which linked PDFs are ingested); heading, type and year detection with stored evidence; amending notices (Proroga, Rettifica) linked to their calls and superseding their dates; plausibility window with proportional holds; review CLI (`cmd/review`) with stored decisions; deadline extraction (24-event vocabulary, validator, deterministic repairs, year inference from context, optional majority vote and per-section mode, audience by plurality); gold format and scorer (`cmd/extractscore`); persisted pipeline for PDFs and pages (`internal/ingest/pipeline`, `cmd/ingest`): a re-run over unchanged content creates nothing.
+- **Last measured run** (2026-12-11, the 60 eligible documents of the 2026-12-10 baseline, gpt-5.4-nano, windows, one run, about $0.2): 1,114 rows, **978 servable** (667 before year inference and the period rule), 340 of them with an inferred year (150 on the nearest year in the text, 190 on the PDF creation date alone, which is the weakest signal), 11 held, 2 notice rows superseding the call's rows; year-less rows still hidden: 18 (from 383). Review queue: **78 items** (64 versions whose year rests on one signal, 3 notice links, 11 held rows). None of this is checked against gold: it measures what is served, not whether it is right.
+
+**Open in M2** (nothing below exists yet):
+- **Online crawl and scheduler:** a loop that runs fetch, link and extract on the recrawl intervals; discovery (sitemap and link-following) inside the run, now it takes the PDF links of a snapshot; the lastmod skip (see my tasks).
+- **HTML pages in the pipeline:** `IngestPage` exists and is tested but `cmd/ingest` never calls it; pages are not yet discovered or fetched by the run.
+- **Translation linking:** IT/EN `translation_of` in the store, so that English documents are indexed but deadlines come from the Italian original (the 52 English calls are skipped for deadlines today).
+- **Chunker and indexer:** structure-based chunks (`Art. N`, section path, pages), the indexer worker (ADR-0011), embeddings; nothing is indexed yet.
+- **Manual ingestion fallback** (`crawler ingest-file`, `POST /admin/ingest`).
+- **Crawler alerts:** repeated fetch failures and `gone` URLs, parse failures, share of documents blocked from deadlines, unknown document types, repair and failure counts per run (they are computed, `deadlines.Counts`, not exported), review queue size and age.
+- **Smaller:** supersession links for a notice are computed at save time; a link confirmed later does not recompute them; several windows of one event for one audience; instructions and confirmations ("Istruzioni seconda selezione", 21 files) do not feed deadlines; retention of old versions and raw files.
+
+**My own pending tasks (the project owner's):**
+1. **Medicina gold:** write the gold deadlines for the 2026 Medicina "anni successivi" call and its Proroga (`docs/eval/DEADLINE_GOLD_FORMAT.md`, `eval/golden/deadlines/`), then `go run ./cmd/extractscore -gold ... -pdf data/pdfcache/a722d514ee794579bfa2.pdf -runs 3` (the Proroga text is in `internal/ingest/pdfscope/testdata/amend_proroga_medicina.p1.txt`; the gateway must be running). Then decide the model for the `extract` alias (`docs/eval/EXTRACTION_MODELS.md`: gpt-5.1 and gpt-4.1 looked steadier on the Proroga) and revisit sections and votes (ADR-0015 decision 7).
+2. **`datex` "settembre del 2027":** the form is not read; 79 rows were hidden for this and similar reasons. Left to you on purpose.
+3. **Review queue:** `go run ./cmd/review list`; most of the 64 versions are calls linked only from a current-year page; approving one makes the next `cmd/ingest -steps extract` pick it up. Decide also whether a year inferred from the PDF creation date alone should be served (190 rows).
+4. **lastmod check:** take a second sitemap snapshot at least a week after 2026-12-10 (on or after 2026-12-17: `go run ./cmd/discover -live -snapshot data/snapshots/<date> -content`), then `go run ./cmd/discover -diff data/snapshots/2026-12-10 data/snapshots/<date>`. At least 10 true changes and no change missed let the pipeline skip page fetches by lastmod (ADR-0014 decision 4).
+
+**To resume:** `make up migrate`; `make hooks`; the baseline is in `data/` (git-ignored: snapshots, `data/pdfcache`, `data/raw`), so a fresh clone must retake a snapshot and refetch. The gateway is `GATEWAY_CONFIG_FILE=config/gateway.local.yaml make run-gateway`. Re-extract after a rule change: set `deadlines_status = 'pending'` and delete the version's rows, then `go run ./cmd/ingest -offline -steps extract`.
+
 ## M0 — Scaffolding (done in the first session)
 Docs, ADRs, schema, skeleton, compose, Makefile, lint config.
 **Accept:** `make up && make migrate` creates the schema on pgvector; `make build` compiles four stub binaries that start, serve `/healthz`, and exit cleanly on SIGINT. *(Verified 2026-12-10 on a fresh clone: `make lint test build` pass, and `make up migrate` applies all migrations on pgvector.)*
