@@ -39,7 +39,7 @@ type Implausible struct {
 	Reason string
 }
 
-// CheckPlausible checks every date of ds against the window of academicYear. A non-empty
+// CheckPlausible checks every date of ds (a period only by its end) against the window of academicYear. A non-empty
 // result means: flag the document and serve none of its deadlines.
 func CheckPlausible(academicYear string, ds []Deadline) ([]Implausible, error) {
 	from, to, err := PlausibleWindow(academicYear)
@@ -48,7 +48,14 @@ func CheckPlausible(academicYear string, ds []Deadline) ([]Implausible, error) {
 	}
 	var out []Implausible
 	for i, d := range ds {
-		for _, t := range []*time.Time{d.StartsOn, d.EndsOn} {
+		dates := []*time.Time{d.StartsOn, d.EndsOn}
+		if d.StartsOn != nil && d.EndsOn != nil && !d.StartsOn.Equal(*d.EndsOn) {
+			// A period is judged by its end: "tra quelli sostenuti dal 1° gennaio 2025 al 25
+			// settembre 2026" legitimately starts before the window (the validity of a test
+			// result); a typo in a period's year shows in its end, which is what is served.
+			dates = []*time.Time{d.EndsOn}
+		}
+		for _, t := range dates {
 			if t == nil {
 				continue
 			}

@@ -78,6 +78,30 @@ func TestCheckPlausibleOnTheRealStaleDate(t *testing.T) {
 	}
 }
 
+// Seen on the real calls: "nel periodo 1° gennaio 2025 – 25 settembre 2026" is the validity of a
+// test result. It starts before the window and ends inside it: plausible.
+func TestAPeriodIsJudgedByItsEnd(t *testing.T) {
+	ok := Deadline{EventKey: "test", StartsOn: day(2025, 1, 1), EndsOn: day(2026, 9, 25)}
+	if bad, _ := CheckPlausible("2026/27", []Deadline{ok}); len(bad) != 0 {
+		t.Errorf("a period that ends inside the window: %+v", bad)
+	}
+	late := Deadline{EventKey: "test", StartsOn: day(2025, 1, 1), EndsOn: day(2025, 9, 25)}
+	if bad, _ := CheckPlausible("2026/27", []Deadline{late}); len(bad) != 1 || bad[0].Date.Year() != 2025 {
+		t.Errorf("a period that ends outside it is flagged by its end: %+v", bad)
+	}
+	// single dates, and a cut-off, keep the strict check
+	one := Deadline{EventKey: "x", StartsOn: day(2025, 10, 30), EndsOn: day(2025, 10, 30)}
+	cut := Deadline{EventKey: "y", EndsOn: day(2025, 10, 30)}
+	v, _ := Assess("2026/27", []Deadline{one, cut})
+	if v.Bad != 2 {
+		t.Errorf("a single day and a cut-off are judged strictly (the typo 30 ottobre 2025): %+v", v)
+	}
+	start := Deadline{EventKey: "z", StartsOn: day(2025, 10, 30)}
+	if bad, _ := CheckPlausible("2026/27", []Deadline{start}); len(bad) != 1 {
+		t.Errorf("a lone start is a single date: %+v", bad)
+	}
+}
+
 func TestAssessIsProportional(t *testing.T) {
 	good := func(m time.Month, d int) Deadline { return Deadline{EventKey: "e", EndsOn: day(2026, m, d)} }
 	bad := Deadline{EventKey: "typo", EndsOn: day(2025, 10, 30)}
